@@ -1,5 +1,5 @@
 import { t } from '@/i18n'
-import { readClipboardBitmap } from '@/services/clipboard'
+import { readClipboardBitmap, readClipboardText } from '@/services/clipboard'
 
 const LARGE_IMAGE_BYTES = 10 * 1024 * 1024
 const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
@@ -16,6 +16,7 @@ export interface ClipboardPasteHandlers {
 export function useClipboardPaste(handlers: ClipboardPasteHandlers): {
   handlePaste: (event: ClipboardEvent) => boolean
   handleFiles: (files: readonly File[]) => Promise<void>
+  pasteFromClipboard: () => Promise<void>
 } {
   async function saveFiles(files: readonly File[], fromClipboard = false): Promise<string> {
     const results: string[] = []
@@ -51,7 +52,7 @@ export function useClipboardPaste(handlers: ClipboardPasteHandlers): {
     insert(await saveFiles(files), true)
   }
 
-  async function paste(files: readonly File[], text: string, hasImage: boolean): Promise<void> {
+  async function paste(files: readonly File[], text: string | undefined, hasImage: boolean): Promise<void> {
     const insert = handlers.createInserter?.() ?? handlers.insertText
     let markdown = ''
     let block = true
@@ -63,11 +64,14 @@ export function useClipboardPaste(handlers: ClipboardPasteHandlers): {
         markdown = pasted.join('\n')
       } else if (files.length > 0) {
         markdown = await saveFiles(files, true)
-      } else if (hasImage || text === '') {
-        markdown = await saveClipboardBitmap(handlers.saveImage, hasImage)
       } else {
-        markdown = text
-        block = false
+        const plainText = text ?? (await readClipboardText().catch(() => ''))
+        if (hasImage || plainText === '') {
+          markdown = await saveClipboardBitmap(handlers.saveImage, hasImage)
+        } else {
+          markdown = plainText
+          block = false
+        }
       }
     } catch (error: unknown) {
       handlers.onError(
@@ -96,7 +100,11 @@ export function useClipboardPaste(handlers: ClipboardPasteHandlers): {
     return true
   }
 
-  return { handlePaste, handleFiles }
+  function pasteFromClipboard(): Promise<void> {
+    return paste([], undefined, false)
+  }
+
+  return { handlePaste, handleFiles, pasteFromClipboard }
 }
 
 export function transferFiles(data: DataTransfer | null): File[] {
