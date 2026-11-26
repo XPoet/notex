@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { t, locale } from '@/i18n'
-import { Calendar, Clock, CopyDocument, Download, Folder, MoreFilled, Paperclip } from '@element-plus/icons-vue'
-import { computed, useTemplateRef, watch } from 'vue'
+import {
+  Calendar,
+  Clock,
+  CopyDocument,
+  Download,
+  EditPen,
+  Folder,
+  MoreFilled,
+  Paperclip,
+  View,
+} from '@element-plus/icons-vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import EditorStatusBar from './EditorStatusBar.vue'
 import MarkdownEditor from './MarkdownEditor.vue'
@@ -41,6 +51,8 @@ const emit = defineEmits<{
 
 const titleInput = useTemplateRef<{ focus: () => void }>('titleInput')
 const markdownEditor = useTemplateRef<{ focus: () => void; insertAttachments: () => Promise<void> }>('markdownEditor')
+const reading = shallowRef(false)
+const modeLabel = computed(() => (reading.value ? t('切换到源码模式') : t('切换到 Markdown 阅读模式')))
 const noteId = computed(() => props.note?.id)
 const noteCategoryPath = computed(() => findCategoryPath(props.categories, props.note?.categoryId) ?? t('未分类'))
 const noteTags = computed(() => props.tags.filter((tag) => props.selectedTagIds.includes(tag.id)))
@@ -62,6 +74,7 @@ const updatedLabel = computed(() =>
 )
 
 watch(noteId, () => {
+  reading.value = false
   requestAnimationFrame(() => titleInput.value?.focus())
 })
 
@@ -94,6 +107,15 @@ function findCategoryPath(categories: CategoryNode[], categoryId?: string): stri
 
 function focusEditor(): void {
   markdownEditor.value?.focus()
+}
+
+async function addAttachments(): Promise<void> {
+  const editor = markdownEditor.value
+  if (reading.value) {
+    reading.value = false
+    await nextTick()
+  }
+  if (editor === markdownEditor.value) await editor?.insertAttachments()
 }
 
 async function copyContent(): Promise<void> {
@@ -146,13 +168,22 @@ defineExpose({ focusEditor })
           </p>
           <div class="note-editor-actions">
             <el-button
+              text
+              circle
+              :type="reading ? 'primary' : 'default'"
+              :icon="reading ? EditPen : View"
+              :title="modeLabel"
+              :aria-label="modeLabel"
+              @click="reading = !reading"
+            />
+            <el-button
               v-if="attachments !== undefined"
               text
               circle
               :icon="Paperclip"
               :title="t('添加附件')"
               :aria-label="t('添加附件')"
-              @click="markdownEditor?.insertAttachments()"
+              @click="addAttachments"
             />
             <el-button
               text
@@ -195,6 +226,7 @@ defineExpose({ focusEditor })
           :note-id="note.id"
           class="note-editor-markdown"
           :model-value="note.content"
+          :reading="reading"
           :save-image="saveImage"
           :attachments="attachments"
           :assets="assets"

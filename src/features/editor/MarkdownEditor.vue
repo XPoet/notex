@@ -8,6 +8,7 @@ import AttachmentContextMenu from './AttachmentContextMenu.vue'
 import { getNoteAssetReferences } from './assetReferences'
 import type { NoteAssetReference } from './assetReferences'
 import type { AttachmentContextAction, AttachmentHandlers, SavedAsset } from '@/types/assets'
+import MarkdownPreview from './MarkdownPreview.vue'
 import NoteImageViewer from './NoteImageViewer.vue'
 import { imagePreviews, refreshImagePreviews, replaceImageReferences } from './imagePreviews'
 import { EditHistory } from './editHistory'
@@ -18,6 +19,7 @@ import { locale, localizeMessage, t } from '@/i18n'
 const props = defineProps<{
   modelValue: string
   noteId: string
+  reading?: boolean
   saveImage: (bytes: Uint8Array) => Promise<string>
   searchQuery?: string
   attachments?: AttachmentHandlers
@@ -31,6 +33,7 @@ const emit = defineEmits<{
 }>()
 
 const editorHost = useTemplateRef<HTMLDivElement>('editorHost')
+const markdownPreview = useTemplateRef('markdownPreview')
 const editorView = shallowRef<EditorView>()
 const editorContent = ref(props.modelValue)
 const assetReferences = shallowRef(getNoteAssetReferences(props.modelValue))
@@ -38,11 +41,15 @@ const imageReferences = shallowRef(getNoteImageReferences(props.modelValue))
 const contextMenu = shallowRef<{ x: number; y: number; reference: NoteAssetReference }>()
 const pendingInsertions = new Map<symbol, { from: number; to: number }>()
 const visibleImagePaths = shallowRef<readonly string[]>([])
+const readingImagePaths = shallowRef<readonly string[]>([])
 const searchHighlightCompartment = new Compartment()
 const { images, loadOriginal } = useNoteImages(
   () => props.noteId,
   () => imageReferences.value,
-  { visiblePaths: () => visibleImagePaths.value, revision: () => props.assetRevision ?? 0 },
+  {
+    visiblePaths: () => (props.reading ? readingImagePaths.value : visibleImagePaths.value),
+    revision: () => props.assetRevision ?? 0,
+  },
 )
 const previewPath = ref<string>()
 let synchronizing = false
@@ -60,10 +67,7 @@ const previewField = imagePreviews(
       previewPath.value = path
     else void props.attachments?.open(path).catch(reportAssetError)
   },
-  (path) => {
-    const image = images.value.find((item) => item.relativePath === path)
-    if (image !== undefined) image.failed = true
-  },
+  markImageFailed,
   () => props.assets ?? [],
 )
 
@@ -138,6 +142,11 @@ function reportAssetError(error: unknown): void {
         ? error.message
         : t('附件操作失败，请重试。')
   emit('pasteError', localizeMessage(message))
+}
+
+function markImageFailed(path: string): void {
+  const image = images.value.find((item) => item.relativePath === path)
+  if (image !== undefined) image.failed = true
 }
 
 function createInserter(): (text: string, block?: boolean) => void {
@@ -267,7 +276,8 @@ function redo(): boolean {
 }
 
 function focus(): void {
-  editorView.value?.focus()
+  if (props.reading) markdownPreview.value?.focus()
+  else editorView.value?.focus()
 }
 
 defineExpose({ focus, insertAttachments })
@@ -397,6 +407,19 @@ watch(
     previewPath.value = undefined
   },
 )
+watch(
+  () => props.reading,
+  (reading) => {
+    if (reading) {
+      closeContextMenu()
+      previewPath.value = undefined
+    } else {
+      readingImagePaths.value = []
+      editorView.value?.requestMeasure()
+    }
+  },
+  { flush: 'post' },
+)
 watch(locale, refreshReferences)
 
 onBeforeUnmount(() => {
@@ -409,17 +432,32 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="editorHost" class="markdown-editor" @contextmenu="handleContextMenu">
-    <Teleport v-if="contextMenu !== undefined" to="body">
-      <AttachmentContextMenu
-        :key="`${contextMenu.reference.from}:${contextMenu.x}:${contextMenu.y}`"
-        :x="contextMenu.x"
-        :y="contextMenu.y"
-        :can-copy="attachments !== undefined"
-        @close="closeContextMenu"
-        @action="handleContextAction"
-      />
-    </Teleport>
+  <div class="markdown-editor">
+    <div v-show="!reading" ref="editorHost" class="markdown-editor-source" @contextmenu="handleContextMenu">
+      <Teleport v-if="contextMenu !== undefined" to="body">
+        <AttachmentContextMenu
+          :key="`${contextMenu.reference.from}:${contextMenu.x}:${contextMenu.y}`"
+          :x="contextMenu.x"
+          :y="contextMenu.y"
+          :can-copy="attachments !== undefined"
+          @close="closeContextMenu"
+          @action="handleContextAction"
+        />
+      </Teleport>
+    </div>
+    <MarkdownPreview
+      v-if="reading"
+      ref="markdownPreview"
+      :content="modelValue"
+      :images="images"
+      :attachment-references="assetReferences"
+      :open-attachment="attachments?.open"
+      :search-query="searchQuery"
+      @open-image="previewPath = $event"
+      @image-error="markImageFailed"
+      @error="reportAssetError"
+      @visible-images="readingImagePaths = $event"
+    />
     <NoteImageViewer
       :images="images"
       :preview-path="previewPath"
@@ -436,6 +474,10 @@ onBeforeUnmount(() => {
   block-size: 100%;
   overflow: hidden;
   color: var(--color-text-primary);
+}
+
+.markdown-editor-source {
+  block-size: 100%;
   font-family: 'Geist Mono', 'SFMono-Regular', Consolas, monospace;
   font-size: var(--editor-font-size);
   line-height: 1.8;

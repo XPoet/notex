@@ -8,6 +8,10 @@
     "clipboard-manager:allow-read-image",
     "clipboard-manager:allow-write-text",
     "dialog:allow-open",
-    "window-state:default"
+    "window-state:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+    }
   ]
 }
