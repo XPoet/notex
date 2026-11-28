@@ -39,7 +39,9 @@ function handleKey(event: KeyboardEvent): void {
 function focusFirstItem(event?: FocusEvent): void {
   if (event !== undefined && (!(event.target instanceof Element) || event.target.getAttribute('role') !== 'menu'))
     return
-  menu.value?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true })
+  menu.value
+    ?.querySelector<HTMLElement>('[role="menuitem"]:not(.is-disabled):not([aria-disabled="true"])')
+    ?.focus({ preventScroll: true })
 }
 
 async function handleVisibilityChange(visible: boolean): Promise<void> {

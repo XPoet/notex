@@ -45,11 +45,11 @@
 
 前端在启动解锁页、诊断页或工作区的首帧 UI 已绘制后，通过 TypeScript Window Service 调用。Command 只操作固定标签为 `main` 的应用窗口，显示并聚焦该窗口；不接收窗口标签、路径或其他前端参数。原生窗口创建时使用与启动面板一致的暖色背景，避免页面资源尚未加载时暴露系统白底。失败复用 `BootstrapError` 的安全错误码和提示。
 
-### 2.2 应用关闭与 `exit_application`
+### 2.2 窗口关闭与应用退出
 
-原生层拦截窗口 `CloseRequested` 和应用 `ExitRequested`，向固定 `main` 窗口发送无载荷事件 `notex-exit-requested`。Vue 应用根部通过 Window Service 注册监听，所有路由共用同一关闭流程，不依赖工作台是否挂载。
+原生层拦截窗口 `CloseRequested` 和应用 `ExitRequested`。macOS 的窗口关闭请求向 `main` 发送无载荷事件 `notex-hide-window-requested`。前端保存草稿后调用无参数的 `hide_main_window`，隐藏主窗口并保留当前编辑会话。程序坞重新打开事件与状态栏的“显示 NoteX”共用主窗口的恢复和聚焦逻辑。其他平台的窗口关闭请求、系统退出请求和状态栏的“退出 NoteX”均发送 `notex-exit-requested`。Vue 应用根部通过 Window Service 监听这些事件，所有路由共用保存流程。
 
-前端串行保存当前草稿，保存期间若有新的编辑则继续保存最新版本；保存失败时阻止关闭并展示重试提示。保存成功后调用 `exit_application`，无参数，成功返回空值，窗口操作失败复用 `BootstrapError`。重复关闭请求不会启动多份备份。
+前端串行保存当前草稿，保存期间若有新的编辑则继续保存最新版本；保存失败时展示重试提示。显式退出优先于隐藏请求，保存成功后调用 `exit_application`。两个命令均无参数，成功返回空值，窗口操作失败复用 `BootstrapError`。重复退出请求共用一份备份任务。
 
 Command 委托 Shutdown Service 隐藏主窗口；尚未解锁时直接退出，不读取笔记或创建备份。已解锁时等待后台阻塞任务：Backup Service 通过 Export Repository 在同一数据库事务中读取所有未删除笔记、分类层级和关联资源，生成应用数据目录内固定的 `backups/NoteX-latest.zip`。本功能不接受前端路径，也不受手动导出默认目录或当前筛选条件影响。
 
@@ -60,6 +60,13 @@ ZIP 内按分类层级保存 Markdown，未分类笔记放入“未分类”目�
 Security Service 在会话锁与数据库写锁内重新读取密码配置，验证内存中的备份密码仍匹配当前哈希，再委托 Backup Service 生成 ZIP；已配置密码但缺少有效会话密码时停止备份，不能回退为无密码压缩包。密码配置和退出备份共用锁，防止并发执行时产生不一致的密码。
 
 后台直接流式写入同目录 `NoteX-latest.zip.part`，完成 ZIP 尾部写入并同步文件后，将旧备份暂移到 `NoteX-latest.zip.rollback`，发布新的 `NoteX-latest.zip`，成功后清理回滚文件。正常结束只保留一份 ZIP；任务失败时回滚上一份完整 ZIP，清理本次中间文件，不弹出导出进度或错误提示，随后退出进程。后台任务结束前持续拦截重复退出，结束后才允许进程退出。启动未完成或数据库不可用时不得创建空库覆盖旧备份；强制结束、崩溃和断电不在关闭事件保证范围内。
+
+### 2.3 macOS 状态栏和程序坞菜单
+
+- “新建笔记”恢复主窗口，暂存请求并发送无载荷事件 `notex-new-note-requested`。前端工作区就绪后调用 `take_new_note_request`，无参数，返回并清除待处理标记。锁定时先显示解锁页，成功解锁后沿用工作台的新建笔记流程。
+- 程序坞“最近编辑”显示最多 10 条未删除笔记，按更新时间降序排列。Rust 在工作区初始化及相关写入后于阻塞线程刷新摘要，原生菜单打开时读取内存中的结果。锁定时隐藏该组标题。
+- 选择程序坞笔记会恢复主窗口，暂存笔记 ID 并发送无载荷事件 `notex-open-note-requested`。工作区就绪后调用无参数的 `take_open_note_request`，返回待打开的笔记 ID 或 `null`，并清除请求。打开沿用工作台笔记导航及草稿保存流程。
+- `set_status_menu_language` 接收 `{ language: 'zh-CN' | 'zh-TW' | 'en' }`，更新原生菜单文案，成功返回空值。锁定期间允许同步语言和隐藏主窗口。
 
 ## 3. 前端状态
 
@@ -91,15 +98,16 @@ Security Service 在会话锁与数据库写锁内重新读取密码配置，验
 
 无参数。读取本地 `note_sort` 设置后返回未删除笔记的 `NoteSummary[]`；`is_pinned DESC` 始终优先，再按设置映射的 `updated_at DESC`、`created_at DESC` 或 `title COLLATE NOCASE ASC`、`id DESC` 排序。前端不得传入排序字段或 SQL。
 
-| 字段             | 类型     | 说明                                               |
-| ---------------- | -------- | -------------------------------------------------- |
-| `id`             | string   | 笔记 UUID                                          |
-| `title`          | string   | 原始标题；空标题由前端展示层回退                   |
-| `contentPreview` | string   | 正文归一化后的前 160 个字符，不含 HTML             |
-| `tagNames`       | string[] | 笔记当前关联的标签名，按名称排序；未关联时为空数组 |
-| `isPinned`       | boolean  | 是否置顶；用于列表项展示置顶标识                   |
-| `createdAt`      | string   | UTC RFC 3339                                       |
-| `updatedAt`      | string   | UTC RFC 3339                                       |
+| 字段             | 类型           | 说明                                               |
+| ---------------- | -------------- | -------------------------------------------------- |
+| `id`             | string         | 笔记 UUID                                          |
+| `title`          | string         | 原始标题；空标题由前端展示层回退                   |
+| `contentPreview` | string         | 正文归一化后的前 160 个字符，不含 HTML             |
+| `tagNames`       | string[]       | 笔记当前关联的标签名，按名称排序；未关联时为空数组 |
+| `categoryId`     | string，可省略 | 笔记所属分类的 ID，未分类时省略                    |
+| `isPinned`       | boolean        | 是否置顶；用于列表项展示置顶标识                   |
+| `createdAt`      | string         | UTC RFC 3339                                       |
+| `updatedAt`      | string         | UTC RFC 3339                                       |
 
 ### `list_note_page`
 
@@ -156,9 +164,9 @@ Security Service 在会话锁与数据库写锁内重新读取密码配置，验
 
 ### `choose_note_attachments` / `paste_note_attachments`
 
-请求：`{ noteId: string }`。前者由 Rust 打开多选文件对话框；后者读取 macOS 原生文件 URL 剪贴板，仅接受文件 URL，不把普通文本路径当作文件。二者均在 Rust 读取文件后保存笔记副本，不把源绝对路径返回前端。一次最多 100 个文件。
+两者均接收 `{ noteId: string }`。前者由 Rust 打开多选文件对话框。后者读取 macOS 的文件 URL 或 Windows 的 `CF_HDROP` 文件列表。两者均由 Rust 保存文件副本，响应仅包含附件元数据和失败文件名。一次最多处理 100 个文件。
 
-响应：`AttachmentBatch { assets: SavedAsset[], failedNames: string[] }`。取消对话框或剪贴板没有文件返回空数组；部分失败返回成功附件与失败文件名，前端继续插入成功项。其他桌面平台可通过选择文件、拖入和 WebView 提供的 File 数据添加附件；原生文件 URL 剪贴板桥接当前面向 macOS。
+响应类型为 `AttachmentBatch { assets: SavedAsset[], failedNames: string[] }`。取消对话框或剪贴板没有文件时返回空数组。部分失败时前端继续插入成功项。其他桌面平台可通过选择文件、拖入和 WebView 提供的 File 数据添加附件。
 
 ### `SavedAsset`
 
@@ -184,13 +192,17 @@ Security Service 在会话锁与数据库写锁内重新读取密码配置，验
 
 “从笔记中移除”通过编辑器正文事务移除当前那一处引用，支持撤销；不发起物理文件删除。资源随笔记永久删除清理。
 
+### `copy_note_asset`
+
+接收 `{ noteId: string, relativePath: string }`，成功时返回空值。Rust 验证资源关联、路径与文件内容后，将原文件以系统文件格式写入剪贴板。macOS 写入文件 URL，Windows 写入 `CF_HDROP`。粘贴到 NoteX 时会保存独立副本，并从资源记录还原原始显示名称。粘贴到文件管理器时使用磁盘上的文件名。
+
 ### `read_note_image`
 
 请求：`{ noteId: string, relativePath: string, thumbnail?: boolean }`。支持笔记独立目录和旧版单层图片路径，验证数据库关联与受控路径，拒绝符号链接和越界路径。`thumbnail = true` 输出最长边不超过 1280 的 PNG 缩略图；默认返回原始图片字节，原图预览预算为 24 MiB。继续使用 `tauri::ipc::Response`：macOS postMessage 可能返回数字数组，前端 Service 转换成 `Uint8Array` 后创建 Blob。缩略图按可见区域优先、总并发不超过 2、24 MiB 缓存预算调度。
 
 ### 资源错误码
 
-`ASSET_NOTE_NOT_FOUND` ｜ `INVALID_IMAGE_DATA` ｜ `UNSUPPORTED_IMAGE_FORMAT` ｜ `IMAGE_DIMENSIONS_INVALID` ｜ `ASSET_STORAGE_UNAVAILABLE` ｜ `ASSET_WRITE_FAILED` ｜ `ASSET_SAVE_FAILED` ｜ `ASSET_READ_FAILED` ｜ `ASSET_UNSUPPORTED_FILE` ｜ `ASSET_FILE_TOO_LARGE` ｜ `ASSET_OPEN_FAILED` ｜ `ASSET_EXPORT_FAILED` ｜ `ASSET_CLIPBOARD_FAILED`
+`ASSET_NOTE_NOT_FOUND` ｜ `INVALID_IMAGE_DATA` ｜ `UNSUPPORTED_IMAGE_FORMAT` ｜ `IMAGE_DIMENSIONS_INVALID` ｜ `ASSET_STORAGE_UNAVAILABLE` ｜ `ASSET_WRITE_FAILED` ｜ `ASSET_SAVE_FAILED` ｜ `ASSET_READ_FAILED` ｜ `ASSET_UNSUPPORTED_FILE` ｜ `ASSET_FILE_TOO_LARGE` ｜ `ASSET_OPEN_FAILED` ｜ `ASSET_EXPORT_FAILED` ｜ `ASSET_CLIPBOARD_FAILED` ｜ `ASSET_CLIPBOARD_WRITE_FAILED`
 
 ## 6. 回收站接口
 

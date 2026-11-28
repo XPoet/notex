@@ -19,18 +19,31 @@ vi.mock('element-plus', async (importOriginal) => ({
 
 import WorkbenchView from '@/views/WorkbenchView.vue'
 import NoteEditor from '@/features/editor/NoteEditor.vue'
+import NoteMetadata from '@/features/editor/NoteMetadata.vue'
 import NoteList from '@/features/notes/NoteList.vue'
 import ExportDialog from '@/features/export/ExportDialog.vue'
 import { useNotesStore } from '@/stores/notes'
 
 let records: NoteDetail[]
+let tagIdsByNote: Map<string, string[]>
+const tags = [
+  { id: 'work-tag', name: '工作', noteCount: 1 },
+  { id: 'important', name: '重要', noteCount: 0 },
+]
 let saveGate: Promise<void> | undefined
 const saveFailures = new Set<string>()
 const mounted: Array<{ unmount: () => void }> = []
+const selectStub = {
+  name: 'ElSelect',
+  props: ['modelValue'],
+  emits: ['update:modelValue'],
+  template: '<div><slot /></div>',
+}
 
 beforeEach(() => {
   saveGate = undefined
   saveFailures.clear()
+  tagIdsByNote = new Map([['b', ['work-tag']]])
   records = ['a', 'b', 'c'].map((id) => ({
     id,
     title: `笔记 ${id}`,
@@ -45,7 +58,13 @@ beforeEach(() => {
   invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
     switch (command) {
       case 'list_note_page':
-        return notePage(records, args?.request)
+        return notePage(
+          records.map((note) => ({
+            ...note,
+            tagNames: tags.filter((tag) => tagIdsByNote.get(note.id)?.includes(tag.id)).map((tag) => tag.name),
+          })),
+          args?.request,
+        )
       case 'get_note': {
         const note = records.find((item) => item.id === args?.id)
         if (note === undefined) throw { code: 'NOTE_NOT_FOUND', message: '笔记不存在' }
@@ -83,9 +102,14 @@ beforeEach(() => {
         return undefined
       case 'cleanup_empty_note':
         return false
-      case 'list_categories':
+      case 'set_note_tags':
+        tagIdsByNote.set(String(args?.noteId), Array.isArray(args?.tagIds) ? args.tagIds.map(String) : [])
+        return undefined
       case 'list_tags':
+        return tags
       case 'list_note_tags':
+        return tags.filter((tag) => tagIdsByNote.get(String(args?.noteId))?.includes(tag.id))
+      case 'list_categories':
       case 'list_note_assets':
         return []
       default:
@@ -115,6 +139,13 @@ async function host(query: Record<string, string> = {}) {
         NoteList: true,
         NoteEditor: true,
         ExportDialog: true,
+        ElButton: { props: ['disabled'], template: '<button :disabled="disabled"><slot /></button>' },
+        ElDialog: {
+          props: ['modelValue', 'title'],
+          template: '<div v-if="modelValue" role="dialog" :aria-label="title"><slot /><slot name="footer" /></div>',
+        },
+        ElSelect: selectStub,
+        ElOption: true,
         ElIcon: { template: '<i><slot /></i>' },
         ElSplitter: { props: ['layout'], template: '<div :data-layout="layout"><slot /></div>' },
         ElSplitterPanel: { template: '<div><slot /></div>' },
@@ -365,19 +396,62 @@ describe('工作台笔记分栏', () => {
     expect(editorAt(0).props('note')?.content).toBe('A 待保存')
   })
 
-  it('保留在非活动栏且不属于当前列表的笔记，仍可通过工具栏修改分类', async () => {
-    const { router, store, editorAt, noteIds, split } = await host({ category: 'work' })
+  it('列表的分类弹窗移动指定笔记，保留活动分栏和其他笔记', async () => {
+    const { wrapper, store, editorAt, noteIds, split } = await host({ category: 'work' })
     await split('b', 'right')
-    await router.push({ name: 'workbench', query: { category: 'personal' } })
+    const target = store.notes.find((note) => note.id === 'a')
+    if (target === undefined) throw new Error('测试笔记不存在')
+    wrapper.getComponent(NoteList).vm.$emit('editMetadata', target, 'category')
     await flushPromises()
-    expect(noteIds()).toEqual(['a', 'c'])
-    expect(store.notes.map((note) => note.id)).toEqual(['c'])
+    const dialog = wrapper.getComponent(NoteMetadata)
+    expect(dialog.get('[role="dialog"]').attributes('aria-label')).toBe('修改分类')
+    const select = dialog.getComponent(selectStub)
+    expect(select.props('modelValue')).toBe('work')
+    select.vm.$emit('update:modelValue', 'personal')
+    await flushPromises()
+    expect(invoke).not.toHaveBeenCalledWith('set_note_category', expect.anything())
 
-    editorAt(0).vm.$emit('updateCategory', 'personal')
+    await dialog
+      .findAll('button')
+      .find((button) => button.text() === '保存')
+      ?.trigger('click')
     await flushPromises()
 
     expect(invoke).toHaveBeenCalledWith('set_note_category', { noteId: 'a', categoryId: 'personal' })
     expect(editorAt(0).props('note')?.categoryId).toBe('personal')
-    expect(editorAt(1).props('note')?.id).toBe('c')
+    expect(noteIds()).toEqual(['a', 'b'])
+    expect(store.selectedNote?.id).toBe('b')
+    expect(store.notes.map((note) => note.id)).toEqual(['b'])
+  })
+
+  it.each(['保存', '取消'])('标签弹窗预选指定笔记的标签并按「%s」处理修改', async (buttonText) => {
+    const { wrapper, store } = await host()
+    const target = store.notes.find((note) => note.id === 'b')
+    if (target === undefined) throw new Error('测试笔记不存在')
+    wrapper.getComponent(NoteList).vm.$emit('editMetadata', target, 'tags')
+    await flushPromises()
+    const dialog = wrapper.getComponent(NoteMetadata)
+    expect(dialog.get('[role="dialog"]').attributes('aria-label')).toBe('修改标签')
+    const select = dialog.getComponent(selectStub)
+    expect(select.props('modelValue')).toEqual(['work-tag'])
+    select.vm.$emit('update:modelValue', [])
+    await flushPromises()
+    expect(invoke).not.toHaveBeenCalledWith('set_note_tags', expect.anything())
+
+    await dialog
+      .findAll('button')
+      .find((button) => button.text() === buttonText)
+      ?.trigger('click')
+    await flushPromises()
+
+    expect(dialog.find('[role="dialog"]').exists()).toBe(false)
+    expect(store.selectedNote?.id).toBe('a')
+    if (buttonText === '保存') {
+      expect(invoke).toHaveBeenCalledWith('set_note_tags', { noteId: 'b', tagIds: [] })
+      expect(store.notes.find((note) => note.id === 'b')?.tagNames).toEqual([])
+    } else {
+      expect(invoke).not.toHaveBeenCalledWith('set_note_tags', expect.anything())
+      expect(store.notes.find((note) => note.id === 'b')?.tagNames).toEqual(['工作'])
+    }
   })
 })

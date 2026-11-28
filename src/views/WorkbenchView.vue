@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t, localizeMessage } from '@/i18n'
-import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import type { ComponentPublicInstance } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -8,11 +8,13 @@ import { storeToRefs } from 'pinia'
 import { useAutoSave } from '@/composables/useAutoSave'
 import { useSearchQuery } from '@/composables/useSearchQuery'
 import NoteEditorPane from '@/features/editor/NoteEditorPane.vue'
+import NoteMetadata from '@/features/editor/NoteMetadata.vue'
 import NoteWorkspace from '@/features/workspace/NoteWorkspace.vue'
 import { collectPanes, removePane, replacePaneNote, splitPane } from '@/features/workspace/splitLayout'
 import type { NoteLayoutNode, SplitDirection } from '@/features/workspace/splitLayout'
 import ExportDialog from '@/features/export/ExportDialog.vue'
 import NoteList from '@/features/notes/NoteList.vue'
+import type { NoteMetadataKind } from '@/features/notes/noteActions'
 import WorkspaceLayout from '@/layouts/WorkspaceLayout.vue'
 import { useNotesStore } from '@/stores/notes'
 import { useCategoriesStore } from '@/stores/categories'
@@ -20,7 +22,7 @@ import { useTagsStore } from '@/stores/tags'
 import { toCategoryError } from '@/services/categories'
 import { trashNote } from '@/services/trash'
 import { UNCATEGORIZED_CATEGORY_ID, type CategoryNode } from '@/types/categories'
-import type { NoteDetail } from '@/types/notes'
+import type { NoteDetail, NoteSummary } from '@/types/notes'
 import type { ExportScopeOption } from '@/types/export'
 
 const notesStore = useNotesStore()
@@ -43,6 +45,8 @@ const searchQuery = computed(
 const isExportDialogVisible = shallowRef(false)
 const isMovingNote = shallowRef(false)
 const isTrashingNote = shallowRef(false)
+const noteList = useTemplateRef('noteList')
+const noteMetadata = shallowRef<{ note: NoteSummary; kind: NoteMetadataKind }>()
 const exportNote = shallowRef<NoteDetail>()
 let routeVersion = 0
 const exportScopeOptions = computed<ExportScopeOption[]>(() => {
@@ -95,8 +99,11 @@ const autoSave = useAutoSave(async () => {
   await notesStore.flush()
 })
 const listSearch = useSearchQuery(async (query) => notesStore.refreshList(query))
-const removeNavigationGuard = router.beforeEach(async (_to, from) => {
+const removeNavigationGuard = router.beforeEach(async (to, from) => {
   if (from.name !== 'workbench') return true
+  const { create, ...query } = from.query
+  if (create === '1' && to.fullPath === router.resolve({ path: from.path, query, hash: from.hash }).fullPath)
+    return true
   if (isTrashingNote.value) return false
   try {
     await autoSave.flush()
@@ -214,6 +221,7 @@ watch(
         await autoSave.flush()
         if (version !== routeVersion) return
       } catch {
+        await clearCreateRequest(version)
         return
       }
     }
@@ -223,14 +231,20 @@ watch(
       await loadNotesForRoute(category, tags, typeof note === 'string' ? note : undefined)
       if (version !== routeVersion) return
     }
-    if (create === '1' && (await handleCreate())) {
-      const query = { ...route.query }
-      delete query.create
-      await router.replace({ name: 'workbench', query })
+    if (create === '1') {
+      await handleCreate()
+      await clearCreateRequest(version)
     }
   },
   { immediate: true },
 )
+
+async function clearCreateRequest(version: number): Promise<void> {
+  if (disposed || version !== routeVersion) return
+  const query = { ...route.query }
+  delete query.create
+  await router.replace({ name: 'workbench', query, hash: route.hash })
+}
 
 function updateNote(paneId: string, change: Pick<NoteDetail, 'title' | 'content'>): void {
   if (isTrashingNote.value) return
@@ -241,22 +255,19 @@ function updateNote(paneId: string, change: Pick<NoteDetail, 'title' | 'content'
   autoSave.schedule()
 }
 
-async function handleCreate(categoryId?: string): Promise<boolean> {
-  if (isTrashingNote.value) return false
+async function handleCreate(categoryId?: string): Promise<void> {
+  if (isTrashingNote.value) return
   const targetPaneId = activePaneId.value
   try {
     await autoSave.flush()
-    if (isTrashingNote.value || activePaneId.value !== targetPaneId) return false
+    if (isTrashingNote.value || activePaneId.value !== targetPaneId) return
     if (categoryId !== undefined) {
       await router.push({ name: 'workbench', query: { category: categoryId, create: '1' } })
-      return true
+      return
     }
     await notesStore.create(activeCategoryId.value)
     await categoriesStore.load()
-    return true
-  } catch {
-    return false
-  }
+  } catch {}
 }
 
 async function handleLoad(): Promise<void> {
@@ -279,23 +290,18 @@ async function loadNotesForRoute(category: unknown, tags: unknown, selectedId?: 
 }
 
 async function handleTrash(noteId = selectedNote.value?.id): Promise<void> {
-  if (isTrashingNote.value) return
+  if (isTrashingNote.value || noteMetadata.value !== undefined || noteId === undefined) return
   splitVersion += 1
-  if (noteId === undefined) {
-    return
-  }
-  const shouldTrash = await ElMessageBox.confirm(t('笔记将移入回收站，之后可恢复。是否继续？'), t('确认删除笔记'), {
-    confirmButtonText: t('移入回收站'),
-    cancelButtonText: t('取消'),
-    type: 'warning',
-  })
-    .then(() => true)
-    .catch(() => false)
-  if (!shouldTrash || isTrashingNote.value) {
-    return
-  }
   isTrashingNote.value = true
   try {
+    const shouldTrash = await ElMessageBox.confirm(t('笔记将移入回收站，之后可恢复。是否继续？'), t('确认删除笔记'), {
+      confirmButtonText: t('移入回收站'),
+      cancelButtonText: t('取消'),
+      type: 'warning',
+    })
+      .then(() => true)
+      .catch(() => false)
+    if (!shouldTrash) return
     await autoSave.flush()
     await trashNote(noteId)
     ElMessage.success(t('笔记已移入回收站。'))
@@ -327,18 +333,25 @@ async function handleExport(): Promise<void> {
   }
 }
 
-async function handleUpdateCategory(categoryId: string | undefined): Promise<void> {
-  const note = selectedNote.value
-  if (note === undefined) return
-  await handleMoveNote(note.id, categoryId)
+function openNoteMetadata(note: NoteSummary, kind: NoteMetadataKind): void {
+  if (noteMetadata.value !== undefined || isMovingNote.value || isTrashingNote.value) return
+  noteMetadata.value = { note, kind }
 }
 
-async function handleMoveNote(noteId: string, categoryId: string | undefined): Promise<void> {
-  if (
-    isMovingNote.value ||
-    (!notes.value.some((note) => note.id === noteId) && notesStore.getSession(noteId) === undefined)
-  )
-    return
+async function closeNoteMetadata(): Promise<void> {
+  const id = noteMetadata.value?.note.id
+  noteMetadata.value = undefined
+  await nextTick()
+  if (id !== undefined) noteList.value?.focusNote(id)
+}
+
+async function handleDropNote(noteId: string, categoryId: string | undefined): Promise<void> {
+  if (!notes.value.some((note) => note.id === noteId) && notesStore.getSession(noteId) === undefined) return
+  await handleMoveNote(noteId, categoryId)
+}
+
+async function handleMoveNote(noteId: string, categoryId: string | undefined): Promise<boolean> {
+  if (isMovingNote.value || isTrashingNote.value) return false
   isMovingNote.value = true
   try {
     await autoSave.flush()
@@ -349,8 +362,10 @@ async function handleMoveNote(noteId: string, categoryId: string | undefined): P
         ? t('未分类')
         : (findCategoryName(categoriesStore.categories, categoryId) ?? t('目标分类'))
     ElMessage.success(t('笔记已移至“{value1}”。', { value1: categoryName }))
+    return true
   } catch (failure: unknown) {
     ElMessage.error(localizeMessage(notesStore.error?.message ?? toCategoryError(failure).message))
+    return false
   } finally {
     isMovingNote.value = false
   }
@@ -369,7 +384,7 @@ async function handleSelect(id: string): Promise<void> {
 }
 
 function handleKeyboardShortcut(event: KeyboardEvent): void {
-  if (isTrashingNote.value) return
+  if (event.defaultPrevented || isTrashingNote.value || noteMetadata.value !== undefined) return
   if (!event.metaKey && !event.ctrlKey) {
     return
   }
@@ -391,7 +406,7 @@ function handleKeyboardShortcut(event: KeyboardEvent): void {
   }
   if (event.key === 'Backspace' && event.shiftKey) {
     event.preventDefault()
-    void handleTrash()
+    if (!event.repeat) void handleTrash()
   }
 }
 
@@ -427,11 +442,12 @@ onBeforeUnmount(() => {
     :tag-count="tagsStore.tags.length"
     :note-drop-enabled="!isMovingNote && !isTrashingNote"
     @create="handleCreate"
-    @move-note="handleMoveNote"
+    @move-note="handleDropNote"
   >
     <template #list>
       <NoteList
-        :inert="isTrashingNote"
+        ref="noteList"
+        :inert="isTrashingNote || noteMetadata !== undefined"
         :key="`${route.query.category ?? ''}:${route.query.tags ?? ''}`"
         :notes="notes"
         :category-name="activeCategoryName"
@@ -447,6 +463,7 @@ onBeforeUnmount(() => {
         @retry="handleLoad"
         @select="handleSelect"
         @split="handleSplit"
+        @edit-metadata="openNoteMetadata"
         @toggle-pin="handleTogglePin"
         @trash="handleTrash"
         @search="handleListSearch"
@@ -470,7 +487,6 @@ onBeforeUnmount(() => {
             :categories="categoriesStore.categories"
             :search-query="searchQuery"
             @update="updateNote(pane.id, $event)"
-            @update-category="inPane(pane.id, () => handleUpdateCategory($event))"
             @export="inPane(pane.id, handleExport)"
             @retry="autoSave.flush().catch(() => undefined)"
             @close="handleClosePane(pane.id)"
@@ -479,5 +495,12 @@ onBeforeUnmount(() => {
       </NoteWorkspace>
     </template>
   </WorkspaceLayout>
+  <NoteMetadata
+    v-if="noteMetadata !== undefined"
+    :note="noteMetadata.note"
+    :kind="noteMetadata.kind"
+    :save-category="handleMoveNote"
+    @close="closeNoteMetadata"
+  />
   <ExportDialog v-model="isExportDialogVisible" :scope-options="exportScopeOptions" />
 </template>

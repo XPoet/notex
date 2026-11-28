@@ -6,6 +6,7 @@ export function noteSummary(note: NoteDetail | NoteSummary): NoteSummary {
     title: note.title,
     contentPreview: 'contentPreview' in note ? note.contentPreview : note.content.replace(/\s+/g, ' ').slice(0, 160),
     tagNames: 'tagNames' in note ? note.tagNames : [],
+    categoryId: note.categoryId,
     isPinned: note.isPinned,
     createdAt: note.createdAt,
     updatedAt: note.updatedAt,

@@ -50,6 +50,7 @@ const displayTitle = computed(() => {
     type="button"
     draggable="true"
     :title="t('拖动到左侧分类以移动笔记')"
+    :data-note-id="note.id"
     :aria-current="selected ? 'page' : undefined"
     aria-haspopup="menu"
     @click="emit('select', note.id)"

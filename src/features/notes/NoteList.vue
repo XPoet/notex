@@ -5,6 +5,7 @@ import type { ScrollbarInstance } from 'element-plus'
 import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import NoteListItem from './NoteListItem.vue'
 import NoteContextMenu from './NoteContextMenu.vue'
+import { getNoteShortcut, type NoteAction, type NoteMetadataKind } from './noteActions'
 import type { NoteSummary } from '@/types/notes'
 
 const props = defineProps<{
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   search: [query: string]
   loadMore: []
   split: [id: string, direction: 'right' | 'down']
+  editMetadata: [note: NoteSummary, kind: NoteMetadataKind]
   togglePin: [id: string]
   trash: [id: string]
 }>()
@@ -34,6 +36,7 @@ const emit = defineEmits<{
 const query = shallowRef('')
 const contextMenu = shallowRef<{ id: string; x: number; y: number; trigger?: HTMLElement }>()
 const contextNote = computed(() => props.notes.find((note) => note.id === contextMenu.value?.id))
+const list = useTemplateRef<HTMLElement>('list')
 const listItems = useTemplateRef<ScrollbarInstance>('listItems')
 const scrollTop = shallowRef(0)
 const viewportHeight = shallowRef(600)
@@ -79,22 +82,45 @@ function closeContextMenu(restoreFocus = false): void {
   if (restoreFocus) void nextTick(() => trigger?.focus())
 }
 
-function splitNote(direction: 'right' | 'down'): void {
-  const noteId = contextMenu.value?.id
-  closeContextMenu()
-  if (noteId !== undefined) emit('split', noteId, direction)
+function focusNote(id: string): void {
+  const rows = Array.from(list.value?.querySelectorAll<HTMLElement>('[data-note-id]') ?? [])
+  const row =
+    rows.find((item) => item.dataset.noteId === id) ?? rows.find((item) => item.dataset.noteId === props.selectedId)
+  row?.focus({ preventScroll: true })
 }
 
-function togglePin(): void {
-  const noteId = contextMenu.value?.id
-  closeContextMenu(true)
-  if (noteId !== undefined) emit('togglePin', noteId)
+function runAction(action: NoteAction, id = contextMenu.value?.id): void {
+  const note = id === undefined ? undefined : props.notes.find((item) => item.id === id)
+  if (note === undefined) return
+  closeContextMenu(action === 'togglePin' || action === 'trash')
+  switch (action) {
+    case 'splitRight':
+    case 'splitDown':
+      emit('split', note.id, action === 'splitRight' ? 'right' : 'down')
+      break
+    case 'tags':
+    case 'category':
+      emit('editMetadata', note, action)
+      break
+    case 'togglePin':
+      emit('togglePin', note.id)
+      break
+    case 'trash':
+      emit('trash', note.id)
+      break
+  }
 }
 
-function trashNote(): void {
-  const noteId = contextMenu.value?.id
-  closeContextMenu(true)
-  if (noteId !== undefined) emit('trash', noteId)
+function handleShortcut(event: KeyboardEvent): void {
+  if (event.defaultPrevented || props.loading || list.value?.inert) return
+  const action = getNoteShortcut(event)
+  if (action === undefined) return
+  const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-note-id]') : null
+  const id = contextMenu.value?.id ?? (row !== null && list.value?.contains(row) ? row.dataset.noteId : undefined)
+  if (id === undefined) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!event.repeat) runAction(action, id)
 }
 
 watch([() => props.loading, () => props.notes, query], () => closeContextMenu())
@@ -119,15 +145,19 @@ function updateVisibleRange(): void {
 onMounted(() => {
   updateVisibleRange()
   window.addEventListener('resize', updateVisibleRange)
+  window.addEventListener('keydown', handleShortcut, true)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateVisibleRange)
+  window.removeEventListener('keydown', handleShortcut, true)
 })
+
+defineExpose({ focusNote })
 </script>
 
 <template>
-  <section class="note-list">
+  <section ref="list" class="note-list">
     <header class="note-list-header">
       <div class="note-list-heading">
         <h1 class="note-list-title">{{ noteListTitle }}</h1>
@@ -184,10 +214,8 @@ onBeforeUnmount(() => {
       :key="`${contextMenu.id}:${contextMenu.x}:${contextMenu.y}`"
       :x="contextMenu.x"
       :y="contextMenu.y"
-      :is-pinned="contextNote.isPinned"
-      @split="splitNote"
-      @toggle-pin="togglePin"
-      @trash="trashNote"
+      :note="contextNote"
+      @action="runAction"
       @close="closeContextMenu"
     />
   </section>

@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { t, locale } from '@/i18n'
-import { Calendar, Clock, CopyDocument, Download, Folder, MoreFilled, Paperclip } from '@element-plus/icons-vue'
-import { computed, useTemplateRef, watch } from 'vue'
+import { Calendar, Clock, CopyDocument, Download, EditPen, Folder, View } from '@element-plus/icons-vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import EditorStatusBar from './EditorStatusBar.vue'
 import MarkdownEditor from './MarkdownEditor.vue'
 import MissingAssetNotice from './MissingAssetNotice.vue'
-import NoteMetadata from './NoteMetadata.vue'
 import { copyText } from '@/services/clipboard'
 import type { CategoryNode } from '@/types/categories'
 import type { SaveStatus as SaveStatusType } from '@/stores/notes'
@@ -33,14 +32,13 @@ const emit = defineEmits<{
   update: [change: Pick<NoteDetail, 'title' | 'content'>]
   retry: []
   pasteError: [message: string]
-  updateCategory: [categoryId: string | undefined]
-  updateTags: [tagIds: string[]]
-  createTag: [name: string]
   export: []
 }>()
 
 const titleInput = useTemplateRef<{ focus: () => void }>('titleInput')
-const markdownEditor = useTemplateRef<{ focus: () => void; insertAttachments: () => Promise<void> }>('markdownEditor')
+const markdownEditor = useTemplateRef<{ focus: () => void }>('markdownEditor')
+const reading = shallowRef(false)
+const modeLabel = computed(() => (reading.value ? t('切换到源码模式') : t('切换到 Markdown 阅读模式')))
 const noteId = computed(() => props.note?.id)
 const noteCategoryPath = computed(() => findCategoryPath(props.categories, props.note?.categoryId) ?? t('未分类'))
 const noteTags = computed(() => props.tags.filter((tag) => props.selectedTagIds.includes(tag.id)))
@@ -62,6 +60,7 @@ const updatedLabel = computed(() =>
 )
 
 watch(noteId, () => {
+  reading.value = false
   requestAnimationFrame(() => titleInput.value?.focus())
 })
 
@@ -146,13 +145,13 @@ defineExpose({ focusEditor })
           </p>
           <div class="note-editor-actions">
             <el-button
-              v-if="attachments !== undefined"
               text
               circle
-              :icon="Paperclip"
-              :title="t('添加附件')"
-              :aria-label="t('添加附件')"
-              @click="markdownEditor?.insertAttachments()"
+              :type="reading ? 'primary' : 'default'"
+              :icon="reading ? EditPen : View"
+              :title="modeLabel"
+              :aria-label="modeLabel"
+              @click="reading = !reading"
             />
             <el-button
               text
@@ -170,20 +169,6 @@ defineExpose({ focusEditor })
               :aria-label="t('导出笔记')"
               @click="emit('export')"
             />
-            <el-popover placement="bottom-end" :width="360" trigger="click">
-              <template #reference>
-                <el-button text circle :icon="MoreFilled" :title="t('分类与标签')" :aria-label="t('分类与标签')" />
-              </template>
-              <NoteMetadata
-                :categories="categories"
-                :category-id="note.categoryId"
-                :tags="tags"
-                :selected-tag-ids="selectedTagIds"
-                @create-tag="emit('createTag', $event)"
-                @update-category="emit('updateCategory', $event)"
-                @update-tags="emit('updateTags', $event)"
-              />
-            </el-popover>
           </div>
         </div>
       </header>
@@ -195,6 +180,7 @@ defineExpose({ focusEditor })
           :note-id="note.id"
           class="note-editor-markdown"
           :model-value="note.content"
+          :reading="reading"
           :save-image="saveImage"
           :attachments="attachments"
           :assets="assets"

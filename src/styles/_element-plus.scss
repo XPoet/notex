@@ -103,6 +103,10 @@
   color: var(--color-accent);
 }
 
+.context-menu-popper .el-dropdown-menu__item.is-disabled {
+  color: var(--color-text-muted);
+}
+
 .context-menu-popper .el-dropdown-menu__item.context-menu-item--danger {
   color: var(--color-danger);
 }

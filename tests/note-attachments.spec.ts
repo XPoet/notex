@@ -1,11 +1,15 @@
+import { EditorView } from '@codemirror/view'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
+import { ElMessage } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MarkdownEditor from '@/features/editor/MarkdownEditor.vue'
+import NoteEditor from '@/features/editor/NoteEditor.vue'
 import { assetMarkdown, getNoteAssetReferences } from '@/features/editor/assetReferences'
 import type { AttachmentHandlers, SavedAsset } from '@/types/assets'
 
+const { readText, writeText } = vi.hoisted(() => ({ readText: vi.fn(), writeText: vi.fn() }))
 vi.mock('@/services/assets', () => ({ loadNoteImage: vi.fn(async () => 'blob:image') }))
-vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ readImage: vi.fn() }))
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ readImage: vi.fn(), readText, writeText }))
 
 const asset: SavedAsset = {
   id: 'file',
@@ -25,6 +29,7 @@ function actions(): AttachmentHandlers {
     pasteFiles: vi.fn(async () => undefined),
     open: vi.fn(async () => undefined),
     reveal: vi.fn(async () => undefined),
+    copy: vi.fn(async () => undefined),
     saveAs: vi.fn(async () => undefined),
   }
 }
@@ -48,6 +53,18 @@ function pasteEvent(items: { kind: string; type: string; getAsFile: () => File }
   const event = new Event('paste', { bubbles: true, cancelable: true })
   Object.defineProperty(event, 'clipboardData', { value: { items, getData: () => text } })
   return event
+}
+
+async function getEditorMenuItems(target: Element) {
+  const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 100, clientY: 100 })
+  target.dispatchEvent(menu)
+  expect(menu.defaultPrevented).toBe(true)
+  const body = new DOMWrapper(document.body)
+  return await vi.waitFor(() => {
+    const items = body.findAll('[role="menuitem"]')
+    expect(items).toHaveLength(5)
+    return items
+  })
 }
 
 describe('笔记附件', () => {
@@ -90,6 +107,113 @@ describe('笔记附件', () => {
     wrapper.unmount()
   })
 
+  it('正文右键菜单可以选择附件并插入链接，工具栏不再提供附件按钮', async () => {
+    const attachments = actions()
+    const note = {
+      id: 'note',
+      title: '标题',
+      content: '',
+      isPinned: false,
+      createdAt: '2026-10-26T00:00:00Z',
+      updatedAt: '2026-10-26T00:00:00Z',
+    }
+    const wrapper = mount(NoteEditor, {
+      attachTo: document.body,
+      props: {
+        note,
+        saveStatus: 'saved',
+        missingAssetCount: 0,
+        saveImage: vi.fn(),
+        categories: [],
+        tags: [],
+        selectedTagIds: [],
+        attachments,
+        assets: [asset],
+      },
+      global: {
+        stubs: {
+          Transition: false,
+          ElInput: true,
+          ElIcon: true,
+          ElImageViewer: true,
+          ElPopover: { template: '<div><slot name="reference" /></div>' },
+          ElButton: { template: '<button><slot /></button>' },
+        },
+      },
+    })
+
+    const toolbar = wrapper.get('.note-editor-actions')
+    expect(toolbar.find('[aria-label="添加附件"], [aria-label="选择附件"]').exists()).toBe(false)
+
+    const items = await getEditorMenuItems(wrapper.get('.cm-content').element)
+    expect(items.map((item) => item.text())).toEqual(['剪切', '复制', '粘贴', '全选', '选择附件'])
+    await vi.waitFor(() => expect(document.activeElement).toBe(items[2]?.element))
+    await items.find((item) => item.text() === '选择附件')?.trigger('click')
+    await flushPromises()
+    expect(attachments.chooseFiles).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('update')).toEqual([[{ title: note.title, content: assetMarkdown(asset) }]])
+    expect(wrapper.find('.cm-attachment-preview').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('在选区外右键时保留选区，菜单获得焦点后仍绘制选区', async () => {
+    const wrapper = editor('甲乙丙丁')
+    const content = wrapper.get('.cm-content').element
+    const view = EditorView.findFromDOM(wrapper.get('.cm-editor').element)
+    if (view === null) throw new Error('正文编辑器尚未挂载')
+    vi.spyOn(view, 'coordsAtPos').mockImplementation((position) => ({
+      left: position * 10,
+      right: position * 10,
+      top: 0,
+      bottom: 20,
+    }))
+    vi.spyOn(view, 'posAtCoords').mockReturnValue(4)
+    view.focus()
+    view.dispatch({ selection: { anchor: 1, head: 3 } })
+
+    const [cut] = await getEditorMenuItems(content)
+    await vi.waitFor(() => expect(document.activeElement).toBe(cut?.element))
+    expect(view.state.selection.main).toMatchObject({ from: 1, to: 3 })
+    expect(wrapper.find('.cm-selectionBackground').exists()).toBe(true)
+
+    await cut?.trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(content)
+    expect(view.state.selection.main).toMatchObject({ from: 1, to: 3 })
+    wrapper.unmount()
+  })
+
+  it('正文右键菜单可以全选、复制、粘贴替换和剪切', async () => {
+    const wrapper = editor('原始正文')
+    const content = wrapper.get('.cm-content').element
+    const view = EditorView.findFromDOM(wrapper.get('.cm-editor').element)
+    if (view === null) throw new Error('正文编辑器尚未挂载')
+    vi.spyOn(view, 'posAtCoords').mockReturnValue(1)
+    const pastedText = '粘贴正文\n第二行'
+    readText.mockResolvedValueOnce('粘贴正文\r\n第二行')
+
+    async function selectAction(label: string): Promise<void> {
+      const item = (await getEditorMenuItems(content)).find((item) => item.text() === label)
+      expect(item).toBeDefined()
+      await item?.trigger('click')
+      await flushPromises()
+    }
+
+    await selectAction('全选')
+    await selectAction('复制')
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('原始正文')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+
+    await selectAction('粘贴')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[pastedText]])
+    expect(view.state.selection.main.anchor).toBe(pastedText.length)
+
+    await selectAction('全选')
+    await selectAction('剪切')
+    expect(writeText).toHaveBeenLastCalledWith(pastedText)
+    expect(wrapper.emitted('update:modelValue')).toEqual([[pastedText], ['']])
+    wrapper.unmount()
+  })
+
   it('右键菜单可以定位、另存为和移除当前引用，撤销后恢复附件', async () => {
     const attachments = actions()
     const wrapper = editor(undefined, attachments)
@@ -99,7 +223,7 @@ describe('笔记附件', () => {
       ['另存为', attachments.saveAs],
     ] as const) {
       await wrapper.get('.cm-attachment-preview').trigger('contextmenu', { clientX: 100, clientY: 100 })
-      await vi.waitFor(() => expect(new DOMWrapper(document.body).findAll('[role="menuitem"]')).toHaveLength(4))
+      await vi.waitFor(() => expect(new DOMWrapper(document.body).findAll('[role="menuitem"]')).toHaveLength(5))
       expect(
         new DOMWrapper(document.body).findAll('[role="menuitem"]').every((item) => item.find('svg').exists()),
       ).toBe(true)
@@ -109,7 +233,7 @@ describe('笔记附件', () => {
       expect(handler).toHaveBeenCalledWith(asset.relativePath)
     }
     await wrapper.get('.cm-attachment-preview').trigger('contextmenu')
-    await vi.waitFor(() => expect(new DOMWrapper(document.body).findAll('[role="menuitem"]')).toHaveLength(4))
+    await vi.waitFor(() => expect(new DOMWrapper(document.body).findAll('[role="menuitem"]')).toHaveLength(5))
     await new DOMWrapper(document.body)
       .findAll('[role="menuitem"]')
       .find((item) => item.text() === '从笔记中移除')
@@ -124,8 +248,13 @@ describe('笔记附件', () => {
   })
 
   it.each(['file', 'image'])('右键或 Control 单击 %s 预览时阻止默认选词，普通左键和菜单继续工作', async (kind) => {
-    const content = kind === 'file' ? assetMarkdown(asset) : '![图片说明.png](./assets/note/image.png)'
-    const wrapper = editor(content)
+    const attachments = actions()
+    const path = kind === 'file' ? asset.relativePath : 'assets/note/image.png'
+    const content = kind === 'file' ? assetMarkdown(asset) : `![图片说明.png](./${path})`
+    const success = vi.spyOn(ElMessage, 'success').mockReturnValue({ close: vi.fn() })
+    const wrapper = editor(content, attachments)
+    const editorContent = wrapper.get<HTMLElement>('.cm-content').element
+    editorContent.tabIndex = 0
     await flushPromises()
     const target = wrapper.get(kind === 'file' ? '.cm-attachment-name' : '.cm-image-caption')
     for (const options of [{ button: 2 }, { button: 0, ctrlKey: true }]) {
@@ -137,9 +266,37 @@ describe('笔记附件', () => {
     target.element.dispatchEvent(left)
     expect(left.defaultPrevented).toBe(false)
     await target.trigger('contextmenu', { button: 2 })
-    await vi.waitFor(() => expect(new DOMWrapper(document.body).findAll('[role="menuitem"]')).toHaveLength(4))
-    expect(new DOMWrapper(document.body).get('[role="menu"]').exists()).toBe(true)
+    const body = new DOMWrapper(document.body)
+    await vi.waitFor(() => expect(body.findAll('[role="menuitem"]')).toHaveLength(5))
+    const copy = body.findAll('[role="menuitem"]').find((item) => item.text() === '复制')
+    expect(copy).toBeDefined()
+    await copy?.trigger('click')
+    await flushPromises()
+    expect(attachments.copy).toHaveBeenCalledExactlyOnceWith(path)
+    expect(success).toHaveBeenCalledWith('附件已复制到剪贴板。')
+    expect(body.find('[role="menu"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(editorContent)
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('系统剪贴板写入失败时显示实际错误，并保留附件引用', async () => {
+    const attachments = actions()
+    const message = '无法将附件复制到剪贴板。'
+    vi.mocked(attachments.copy).mockRejectedValue({ code: 'ASSET_CLIPBOARD_WRITE_FAILED', message })
+    const success = vi.spyOn(ElMessage, 'success').mockReturnValue({ close: vi.fn() })
+    const wrapper = editor(undefined, attachments)
+    await wrapper.get('.cm-attachment-preview').trigger('contextmenu')
+    const body = new DOMWrapper(document.body)
+    await vi.waitFor(() => expect(body.findAll('[role="menuitem"]')).toHaveLength(5))
+    await body
+      .findAll('[role="menuitem"]')
+      .find((item) => item.text() === '复制')
+      ?.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('pasteError')).toEqual([[message]])
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(success).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -148,7 +305,7 @@ describe('笔记附件', () => {
     wrapper.get<HTMLElement>('.cm-content').element.tabIndex = 0
     await wrapper.get('.cm-attachment-preview').trigger('contextmenu')
     const body = new DOMWrapper(document.body)
-    await vi.waitFor(() => expect(body.findAll('[role="menuitem"]')).toHaveLength(4))
+    await vi.waitFor(() => expect(body.findAll('[role="menuitem"]')).toHaveLength(5))
     expect(wrapper.find('.el-dropdown').exists()).toBe(false)
     const items = body.findAll('[role="menuitem"]')
     await vi.waitFor(() => expect(document.activeElement).toBe(items[0]?.element))
@@ -286,7 +443,7 @@ describe('笔记附件', () => {
     const second = `[乙](./${asset.relativePath})`
     const wrapper = editor(`${first} 和 ${second}`)
     await wrapper.findAll('.cm-attachment-preview')[0]?.trigger('contextmenu')
-    await vi.waitFor(() => expect(new DOMWrapper(document.body).findAll('[role="menuitem"]')).toHaveLength(4))
+    await vi.waitFor(() => expect(new DOMWrapper(document.body).findAll('[role="menuitem"]')).toHaveLength(5))
     await new DOMWrapper(document.body)
       .findAll('[role="menuitem"]')
       .find((item) => item.text() === '从笔记中移除')

@@ -6,7 +6,10 @@ const tagsService = vi.hoisted(() => ({
   toTagError: vi.fn((error: unknown) => error),
 }))
 
-vi.mock('@/services/tags', () => tagsService)
+vi.mock('@/services/tags', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/tags')>()),
+  ...tagsService,
+}))
 
 import { useTagsStore } from '@/stores/tags'
 

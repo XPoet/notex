@@ -1,22 +1,27 @@
 <script setup lang="ts">
 import { Compartment, EditorState } from '@codemirror/state'
-import { EditorView, keymap } from '@codemirror/view'
+import { drawSelection, EditorView, keymap } from '@codemirror/view'
+import { ElMessage } from 'element-plus'
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { transferFiles, useClipboardPaste } from './useClipboardPaste'
 import AttachmentContextMenu from './AttachmentContextMenu.vue'
+import EditorContextMenu from './EditorContextMenu.vue'
 import { getNoteAssetReferences } from './assetReferences'
 import type { NoteAssetReference } from './assetReferences'
-import type { AttachmentHandlers, SavedAsset } from '@/types/assets'
+import type { AttachmentContextAction, AttachmentHandlers, SavedAsset } from '@/types/assets'
+import MarkdownPreview from './MarkdownPreview.vue'
 import NoteImageViewer from './NoteImageViewer.vue'
 import { imagePreviews, refreshImagePreviews, replaceImageReferences } from './imagePreviews'
 import { EditHistory } from './editHistory'
 import { searchHighlights } from './searchHighlights'
 import { getNoteImageReferences, useNoteImages } from '@/composables/useNoteImages'
 import { locale, localizeMessage, t } from '@/i18n'
+import { copyText } from '@/services/clipboard'
 
 const props = defineProps<{
   modelValue: string
   noteId: string
+  reading?: boolean
   saveImage: (bytes: Uint8Array) => Promise<string>
   searchQuery?: string
   attachments?: AttachmentHandlers
@@ -30,18 +35,23 @@ const emit = defineEmits<{
 }>()
 
 const editorHost = useTemplateRef<HTMLDivElement>('editorHost')
+const markdownPreview = useTemplateRef('markdownPreview')
 const editorView = shallowRef<EditorView>()
 const editorContent = ref(props.modelValue)
 const assetReferences = shallowRef(getNoteAssetReferences(props.modelValue))
 const imageReferences = shallowRef(getNoteImageReferences(props.modelValue))
-const contextMenu = shallowRef<{ x: number; y: number; reference: NoteAssetReference }>()
+const contextMenu = shallowRef<{ x: number; y: number; hasSelection: boolean; reference?: NoteAssetReference }>()
 const pendingInsertions = new Map<symbol, { from: number; to: number }>()
 const visibleImagePaths = shallowRef<readonly string[]>([])
+const readingImagePaths = shallowRef<readonly string[]>([])
 const searchHighlightCompartment = new Compartment()
 const { images, loadOriginal } = useNoteImages(
   () => props.noteId,
   () => imageReferences.value,
-  { visiblePaths: () => visibleImagePaths.value, revision: () => props.assetRevision ?? 0 },
+  {
+    visiblePaths: () => (props.reading ? readingImagePaths.value : visibleImagePaths.value),
+    revision: () => props.assetRevision ?? 0,
+  },
 )
 const previewPath = ref<string>()
 let synchronizing = false
@@ -59,10 +69,7 @@ const previewField = imagePreviews(
       previewPath.value = path
     else void props.attachments?.open(path).catch(reportAssetError)
   },
-  (path) => {
-    const image = images.value.find((item) => item.relativePath === path)
-    if (image !== undefined) image.failed = true
-  },
+  markImageFailed,
   () => props.assets ?? [],
 )
 
@@ -120,7 +127,7 @@ function insertNewLine(): boolean {
 }
 
 const saveFile = props.attachments?.saveFile
-const { handlePaste, handleFiles } = useClipboardPaste({
+const { handlePaste, handleFiles, pasteFromClipboard } = useClipboardPaste({
   insertText,
   saveImage: async (bytes) => (disposed ? '' : props.saveImage(bytes)),
   saveFile: saveFile === undefined ? undefined : async (file) => (disposed ? '' : saveFile(file)),
@@ -139,6 +146,11 @@ function reportAssetError(error: unknown): void {
   emit('pasteError', localizeMessage(message))
 }
 
+function markImageFailed(path: string): void {
+  const image = images.value.find((item) => item.relativePath === path)
+  if (image !== undefined) image.failed = true
+}
+
 function createInserter(): (text: string, block?: boolean) => void {
   const view = editorView.value
   const key = Symbol()
@@ -155,13 +167,15 @@ function createInserter(): (text: string, block?: boolean) => void {
       text = `${before !== '' && before !== '\n' ? '\n' : ''}${text}${after !== '' && after !== '\n' ? '\n' : ''}`
     }
     history.breakGroup()
-    view.dispatch({ changes: { ...range, insert: text }, selection: { anchor: range.from + text.length } })
+    const content = view.state.toText(text)
+    view.dispatch({ changes: { ...range, insert: content }, selection: { anchor: range.from + content.length } })
     history.breakGroup()
     view.focus()
   }
 }
 
 async function insertAttachments(): Promise<void> {
+  closeContextMenu(true)
   const insert = createInserter()
   try {
     insert(((await props.attachments?.chooseFiles()) ?? []).join('\n'), true)
@@ -171,30 +185,79 @@ async function insertAttachments(): Promise<void> {
   }
 }
 
-function handleContextMenu(event: MouseEvent): boolean {
-  if (!(event.target instanceof Element)) return false
-  const element = event.target.closest<HTMLElement>('[data-asset-path]')
-  const view = editorView.value
-  if (element === null || view === undefined) return false
-  const position = view.posAtDOM(element)
+function attachmentAtTarget(view: EditorView, target: Element): NoteAssetReference | undefined {
+  const element = target.closest<HTMLElement>('[data-asset-path]')
+  if (element === null) return undefined
   const references = view.state.field(previewField).references
   const index = Number(element.dataset.assetIndex)
   const indexed = Number.isInteger(index) && index >= 0 ? references[index] : undefined
-  const reference =
-    indexed?.relativePath === element.dataset.assetPath
-      ? indexed
-      : [...references]
-          .filter((item) => item.relativePath === element.dataset.assetPath)
-          .sort((left, right) => Math.abs(left.to - position) - Math.abs(right.to - position))[0]
-  if (reference === undefined) return false
-  event.preventDefault()
-  contextMenu.value = { x: event.clientX, y: event.clientY, reference }
-  return true
+  if (indexed?.relativePath === element.dataset.assetPath) return indexed
+  const position = view.posAtDOM(element)
+  return references
+    .filter((item) => item.relativePath === element.dataset.assetPath)
+    .sort((left, right) => Math.abs(left.to - position) - Math.abs(right.to - position))[0]
 }
 
-function handleContextAction(action: 'open' | 'reveal' | 'saveAs' | 'remove'): void {
+function openContextMenu(event: MouseEvent | KeyboardEvent): void {
+  const view = editorView.value
+  if (view === undefined || !(event.target instanceof Element)) return
+  event.preventDefault()
+  const reference = attachmentAtTarget(view, event.target)
+  if (event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0)) {
+    const x = event.clientX
+    const y = event.clientY
+    if (reference === undefined && view.state.selection.main.empty) {
+      const position = view.contentDOM.contains(event.target)
+        ? view.posAtCoords({ x, y }, false)
+        : view.state.doc.length
+      if (position !== view.state.selection.main.head) view.dispatch({ selection: { anchor: position } })
+    }
+    contextMenu.value = { x, y, reference, hasSelection: !view.state.selection.main.empty }
+  } else {
+    const bounds =
+      reference === undefined
+        ? (view.coordsAtPos(view.state.selection.main.head) ?? view.contentDOM.getBoundingClientRect())
+        : event.target.getBoundingClientRect()
+    contextMenu.value = { x: bounds.left, y: bounds.bottom, reference, hasSelection: !view.state.selection.main.empty }
+  }
+}
+
+function handleContextKey(event: KeyboardEvent): void {
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openContextMenu(event)
+}
+
+async function copySelection(cut = false): Promise<void> {
+  closeContextMenu(true)
+  const view = editorView.value
+  if (view === undefined || view.state.selection.main.empty) return
+  const { doc, selection } = view.state
+  const { from, to } = selection.main
+  try {
+    await copyText(view.state.sliceDoc(from, to))
+  } catch {
+    if (!disposed) ElMessage.error(cut ? t('剪切失败，请重试。') : t('复制失败，请重试。'))
+    return
+  }
+  if (!cut || disposed || view.state.doc !== doc || !view.state.selection.eq(selection)) return
+  history.breakGroup()
+  view.dispatch({ changes: { from, to }, selection: { anchor: from } })
+  history.breakGroup()
+}
+
+function pasteSelection(): void {
+  closeContextMenu(true)
+  void pasteFromClipboard()
+}
+
+function selectAll(): void {
+  closeContextMenu(true)
+  const view = editorView.value
+  if (view !== undefined) view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } })
+}
+
+async function handleContextAction(action: AttachmentContextAction): Promise<void> {
   const reference = contextMenu.value?.reference
-  closeContextMenu(action === 'remove')
+  closeContextMenu(action === 'remove' || action === 'copy')
   const view = editorView.value
   if (reference === undefined || view === undefined) return
   if (action === 'remove') {
@@ -204,14 +267,21 @@ function handleContextAction(action: 'open' | 'reveal' | 'saveAs' | 'remove'): v
       selection: { anchor: reference.from },
     })
     history.breakGroup()
-  } else {
-    void props.attachments?.[action](reference.relativePath).catch(reportAssetError)
+    return
+  }
+  const attachments = props.attachments
+  if (attachments === undefined) return
+  try {
+    await attachments[action](reference.relativePath)
+    if (action === 'copy') ElMessage.success(t('附件已复制到剪贴板。'))
+  } catch (error: unknown) {
+    reportAssetError(error)
   }
 }
 
 function closeContextMenu(restoreFocus = false): void {
   contextMenu.value = undefined
-  if (restoreFocus) void nextTick(() => editorView.value?.focus())
+  if (restoreFocus) void nextTick(focus)
 }
 
 function handleDrop(event: DragEvent): boolean {
@@ -227,6 +297,11 @@ function handleDrop(event: DragEvent): boolean {
 }
 
 function focusEditorWhenClickingBlankArea(event: MouseEvent): void {
+  // WebKit can select a word before firing contextmenu.
+  if (event.button === 2 || (event.button === 0 && event.ctrlKey)) {
+    event.preventDefault()
+    return
+  }
   const view = editorView.value
   if (event.button !== 0 || view === undefined || !(event.target instanceof Node)) {
     return
@@ -259,10 +334,11 @@ function redo(): boolean {
 }
 
 function focus(): void {
-  editorView.value?.focus()
+  if (props.reading) markdownPreview.value?.focus()
+  else editorView.value?.focus()
 }
 
-defineExpose({ focus, insertAttachments })
+defineExpose({ focus })
 
 onMounted(() => {
   const host = editorHost.value
@@ -274,6 +350,7 @@ onMounted(() => {
       doc: props.modelValue,
       extensions: [
         EditorView.lineWrapping,
+        drawSelection({ drawRangeCursor: false }),
         searchHighlightCompartment.of(searchHighlights(props.searchQuery ?? '')),
         previewField,
         EditorView.domEventHandlers({
@@ -343,7 +420,6 @@ onMounted(() => {
     }),
     parent: host,
   })
-  host.addEventListener('mousedown', focusEditorWhenClickingBlankArea)
   editorView.value = view
   updateVisibleImages(view)
 })
@@ -389,28 +465,79 @@ watch(
     previewPath.value = undefined
   },
 )
+watch(
+  () => props.reading,
+  (reading) => {
+    if (reading) {
+      closeContextMenu()
+      previewPath.value = undefined
+    } else {
+      readingImagePaths.value = []
+      editorView.value?.requestMeasure()
+    }
+  },
+  { flush: 'post' },
+)
 watch(locale, refreshReferences)
 
 onBeforeUnmount(() => {
   disposed = true
   pendingInsertions.clear()
   if (referenceTimer !== undefined) clearTimeout(referenceTimer)
-  editorHost.value?.removeEventListener('mousedown', focusEditorWhenClickingBlankArea)
   editorView.value?.destroy()
 })
 </script>
 
 <template>
-  <div ref="editorHost" class="markdown-editor" @contextmenu="handleContextMenu">
-    <Teleport v-if="contextMenu !== undefined" to="body">
-      <AttachmentContextMenu
-        :key="`${contextMenu.reference.from}:${contextMenu.x}:${contextMenu.y}`"
-        :x="contextMenu.x"
-        :y="contextMenu.y"
-        @close="closeContextMenu"
-        @action="handleContextAction"
-      />
-    </Teleport>
+  <div class="markdown-editor">
+    <div
+      v-show="!reading"
+      ref="editorHost"
+      class="markdown-editor-source"
+      :class="{ 'markdown-editor-source--context-menu': contextMenu !== undefined }"
+      @mousedown.capture="focusEditorWhenClickingBlankArea"
+      @contextmenu="openContextMenu"
+      @keydown="handleContextKey"
+    >
+      <Teleport v-if="contextMenu !== undefined" to="body">
+        <AttachmentContextMenu
+          v-if="contextMenu.reference !== undefined"
+          :key="`${contextMenu.reference.from}:${contextMenu.x}:${contextMenu.y}`"
+          :x="contextMenu.x"
+          :y="contextMenu.y"
+          :can-copy="attachments !== undefined"
+          @close="closeContextMenu"
+          @action="handleContextAction"
+        />
+        <EditorContextMenu
+          v-else
+          :key="`${contextMenu.x}:${contextMenu.y}`"
+          :x="contextMenu.x"
+          :y="contextMenu.y"
+          :has-selection="contextMenu.hasSelection"
+          :can-choose-attachments="attachments !== undefined"
+          @close="closeContextMenu"
+          @cut="copySelection(true)"
+          @copy="copySelection()"
+          @paste="pasteSelection"
+          @select-all="selectAll"
+          @choose-attachments="insertAttachments"
+        />
+      </Teleport>
+    </div>
+    <MarkdownPreview
+      v-if="reading"
+      ref="markdownPreview"
+      :content="modelValue"
+      :images="images"
+      :attachment-references="assetReferences"
+      :open-attachment="attachments?.open"
+      :search-query="searchQuery"
+      @open-image="previewPath = $event"
+      @image-error="markImageFailed"
+      @error="reportAssetError"
+      @visible-images="readingImagePaths = $event"
+    />
     <NoteImageViewer
       :images="images"
       :preview-path="previewPath"
@@ -427,6 +554,10 @@ onBeforeUnmount(() => {
   block-size: 100%;
   overflow: hidden;
   color: var(--color-text-primary);
+}
+
+.markdown-editor-source {
+  block-size: 100%;
   font-family: 'Geist Mono', 'SFMono-Regular', Consolas, monospace;
   font-size: var(--editor-font-size);
   line-height: 1.8;
@@ -478,9 +609,22 @@ onBeforeUnmount(() => {
   outline: none;
 }
 
+.markdown-editor-source :deep(.cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground) {
+  background-color: color-mix(in srgb, var(--color-accent) 48%, transparent);
+}
+
+.markdown-editor-source:not(.markdown-editor-source--context-menu)
+  :deep(.cm-editor:not(.cm-focused) .cm-selectionBackground) {
+  visibility: hidden;
+}
+
+.markdown-editor :deep(.cm-cursor) {
+  border-left-color: var(--color-accent);
+}
+
 .markdown-editor :deep(.cm-search-match) {
   border-radius: 2px;
-  background: color-mix(in srgb, var(--color-accent) 35%, var(--color-canvas));
+  background: color-mix(in srgb, var(--color-accent) 35%, transparent);
   color: var(--color-text-primary);
   box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--color-accent) 65%, transparent);
 }

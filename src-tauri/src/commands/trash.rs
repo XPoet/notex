@@ -3,11 +3,16 @@ use tauri::{AppHandle, Manager};
 use crate::domain::trash::{
     RestoreNoteResult, TrashCleanupResult, TrashCommandError, TrashedNoteSummary,
 };
+#[cfg(target_os = "macos")]
+use crate::services::dock_menu::DockMenu;
 use crate::services::trash::TrashService;
 
 #[tauri::command]
 pub async fn trash_note(app: AppHandle, id: String) -> Result<(), TrashCommandError> {
-    run_blocking(app, move |service| service.trash(&id)).await
+    run_blocking(app.clone(), move |service| service.trash(&id)).await?;
+    #[cfg(target_os = "macos")]
+    DockMenu::refresh(&app).await;
+    Ok(())
 }
 #[tauri::command]
 pub async fn list_trashed_notes(
@@ -20,7 +25,10 @@ pub async fn restore_note(
     app: AppHandle,
     id: String,
 ) -> Result<RestoreNoteResult, TrashCommandError> {
-    run_blocking(app, move |service| service.restore(&id)).await
+    let restored = run_blocking(app.clone(), move |service| service.restore(&id)).await?;
+    #[cfg(target_os = "macos")]
+    DockMenu::refresh(&app).await;
+    Ok(restored)
 }
 #[tauri::command]
 pub async fn permanently_delete_note(

@@ -4,11 +4,14 @@ mod domain;
 mod repositories;
 mod services;
 
+#[cfg(target_os = "macos")]
+use tauri::Emitter;
 use tauri::Manager;
 
 use domain::security::AccessCommandError;
 use services::security::AccessState;
 use services::shutdown::ShutdownState;
+use services::window::MAIN_WINDOW_LABEL;
 
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
@@ -23,14 +26,28 @@ pub fn run() -> Result<(), tauri::Error> {
             #[cfg(desktop)]
             app.handle()
                 .plugin(tauri_plugin_window_state::Builder::default().build())?;
+            #[cfg(target_os = "macos")]
+            services::status_menu::StatusMenu::install(app.handle())?;
+            #[cfg(target_os = "macos")]
+            services::dock_menu::DockMenu::install(app.handle());
             Ok(())
         })
         .manage(services::export::ExportTaskRegistry::default())
         .manage(AccessState::default())
         .manage(ShutdownState::default())
         .on_window_event(|window, event| {
+            if window.label() != MAIN_WINDOW_LABEL {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                #[cfg(target_os = "macos")]
+                let _ = window.app_handle().emit_to(
+                    MAIN_WINDOW_LABEL,
+                    services::window::HIDE_WINDOW_REQUESTED_EVENT,
+                    (),
+                );
+                #[cfg(not(target_os = "macos"))]
                 window.state::<ShutdownState>().request(window.app_handle());
             }
         })
@@ -42,6 +59,14 @@ pub fn run() -> Result<(), tauri::Error> {
                 commands::bootstrap::bootstrap_app,
                 commands::bootstrap::show_main_window,
                 commands::bootstrap::exit_application,
+                #[cfg(target_os = "macos")]
+                commands::bootstrap::hide_main_window,
+                #[cfg(target_os = "macos")]
+                commands::bootstrap::take_new_note_request,
+                #[cfg(target_os = "macos")]
+                commands::bootstrap::take_open_note_request,
+                #[cfg(target_os = "macos")]
+                commands::bootstrap::set_status_menu_language,
                 commands::notes::create_note,
                 commands::imports::import_note,
                 commands::notes::list_notes,
@@ -66,6 +91,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 commands::assets::list_note_assets,
                 commands::assets::open_note_asset,
                 commands::assets::reveal_note_asset,
+                commands::assets::copy_note_asset,
                 commands::assets::save_note_asset_as,
                 commands::assets::get_note_asset_health,
                 commands::assets::read_note_image,
@@ -102,12 +128,16 @@ pub fn run() -> Result<(), tauri::Error> {
         })
         .build(tauri::generate_context!())?
         .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
                 let shutdown = app.state::<ShutdownState>();
                 if !shutdown.is_complete() {
                     api.prevent_exit();
                     shutdown.request(app);
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                let _ = services::window::show_main_window(app);
             }
         });
     Ok(())

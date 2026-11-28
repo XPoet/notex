@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::domain::bootstrap::BootstrapCommandError;
 use crate::services::security::{AccessState, SecurityService};
+use crate::services::window::MAIN_WINDOW_LABEL;
 
 const EXIT_REQUESTED_EVENT: &str = "notex-exit-requested";
 
@@ -14,6 +15,10 @@ const EXIT_REQUESTED_EVENT: &str = "notex-exit-requested";
 pub struct ShutdownState(Arc<AtomicU8>);
 
 impl ShutdownState {
+    pub fn is_shutting_down(&self) -> bool {
+        self.0.load(Ordering::Acquire) != 0
+    }
+
     pub fn is_complete(&self) -> bool {
         self.0.load(Ordering::Acquire) == 2
     }
@@ -25,8 +30,8 @@ impl ShutdownState {
     }
 
     pub fn request(&self, app: &AppHandle) {
-        if self.0.load(Ordering::Acquire) == 0 {
-            let _ = app.emit_to("main", EXIT_REQUESTED_EVENT, ());
+        if !self.is_shutting_down() {
+            let _ = app.emit_to(MAIN_WINDOW_LABEL, EXIT_REQUESTED_EVENT, ());
         }
     }
 
@@ -34,7 +39,7 @@ impl ShutdownState {
         if !self.begin() {
             return Ok(());
         }
-        if let Some(window) = app.get_webview_window("main") {
+        if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
             if window.hide().is_err() {
                 self.0.store(0, Ordering::Release);
                 return Err(BootstrapCommandError::bootstrap_failed());
