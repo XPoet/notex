@@ -1,6 +1,16 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const RECENT_NOTE_LIMIT: u32 = 10;
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecentNote {
+    pub id: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteSummary {

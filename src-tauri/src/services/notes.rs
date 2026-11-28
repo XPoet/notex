@@ -46,6 +46,13 @@ impl NotesService {
         NotesRepository::list(&connection, note_sort)
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn recent_edited(&self) -> Result<Vec<crate::domain::notes::RecentNote>, NoteError> {
+        let connection = crate::database::connection::open_existing_database(&self.database_path)
+            .map_err(|_| NoteError::ListFailed)?;
+        NotesRepository::recent_edited(&connection)
+    }
+
     pub fn page(&self, request: NoteListRequest) -> Result<NotePage, NoteError> {
         if request.limit.is_some_and(|limit| limit == 0 || limit > 100)
             || (request.category_id.is_some() && request.uncategorized.unwrap_or(false))
@@ -137,8 +144,11 @@ pub(super) fn current_time() -> Result<String, NoteError> {
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use crate::database::connection::open_existing_database;
     use crate::repositories::bootstrap::BootstrapRepository;
+    use crate::repositories::notes::NotesRepository;
     use crate::services::categories::CategoriesService;
+    use crate::services::trash::TrashService;
 
     use super::NotesService;
 
@@ -189,6 +199,37 @@ mod tests {
         let saved = service.save(&note.id, "", content)?;
 
         assert_eq!(service.get(&saved.id)?.content, content);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_edited_limits_active_notes_by_edit_time() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = data_directory();
+        let database = directory.join("database").join("notex.db");
+        BootstrapRepository::initialize(&database)?;
+        let mut connection = open_existing_database(&database)?;
+
+        for index in 0..13 {
+            NotesRepository::import(
+                &mut connection,
+                &format!("note-{index:02}"),
+                if index == 11 { "" } else { "笔记" },
+                "正文",
+                &format!("2026-11-28T00:{index:02}:00Z"),
+            )?;
+        }
+        NotesRepository::set_pinned(&mut connection, "note-00", true, "2026-11-28T00:00:01Z")?;
+        NotesRepository::create(&mut connection, "empty", None, "2026-11-28T01:00:00Z")?;
+        TrashService::new(&directory).trash("note-12")?;
+
+        let recent = NotesService::new(&directory).recent_edited()?;
+        let actual: Vec<_> = recent.iter().map(|note| note.id.as_str()).collect();
+        let expected: Vec<_> = (2..=11)
+            .rev()
+            .map(|index| format!("note-{index:02}"))
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(recent.first().map(|note| note.title.as_str()), Some(""));
         Ok(())
     }
 }

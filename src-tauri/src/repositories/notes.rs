@@ -16,6 +16,32 @@ const SUMMARY_COLUMNS: &str = "notes.id, notes.title, notes.content_preview,
 pub struct NotesRepository;
 
 impl NotesRepository {
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn recent_edited(
+        connection: &Connection,
+    ) -> Result<Vec<crate::domain::notes::RecentNote>, NoteError> {
+        use crate::domain::notes::{RECENT_NOTE_LIMIT, RecentNote};
+
+        let order = NoteSort::UpdatedAt.order_by_sql();
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT id, title FROM notes WHERE is_deleted = 0
+                 AND (title <> '' OR content_preview <> '' OR updated_at <> created_at)
+                 ORDER BY {order} LIMIT ?1"
+            ))
+            .map_err(|_| NoteError::ListFailed)?;
+        statement
+            .query_map(params![RECENT_NOTE_LIMIT], |row| {
+                Ok(RecentNote {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                })
+            })
+            .map_err(|_| NoteError::ListFailed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| NoteError::ListFailed)
+    }
+
     pub fn import(
         connection: &mut Connection,
         id: &str,

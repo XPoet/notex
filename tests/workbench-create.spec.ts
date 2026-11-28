@@ -24,6 +24,7 @@ const existingNote: NoteDetail = {
   updatedAt: '2026-10-13T00:00:00Z',
 }
 let createdNote: NoteDetail | undefined
+let rejectCreate: boolean
 
 async function mountWorkbench(query: Record<string, string> = {}) {
   const pinia = createPinia()
@@ -61,6 +62,7 @@ describe('工作台分类新建笔记', () => {
   beforeEach(() => {
     existingNote.categoryId = 'other'
     createdNote = undefined
+    rejectCreate = false
     invoke.mockReset()
     invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       switch (command) {
@@ -88,6 +90,7 @@ describe('工作台分类新建笔记', () => {
         case 'get_note':
           return args?.id === createdNote?.id ? createdNote : existingNote
         case 'create_note':
+          if (rejectCreate) throw new Error('create failed')
           createdNote = {
             ...existingNote,
             id: 'new-note',
@@ -149,6 +152,61 @@ describe('工作台分类新建笔记', () => {
     expect(router.currentRoute.value.query).toEqual({ category: 'work' })
     expect(store.selectedNote?.id).toBe('new-note')
     expect(invoke.mock.calls.filter(([command]) => command === 'create_note')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('工作台收到新建路由请求时先保存草稿，再在当前分类创建笔记', async () => {
+    existingNote.categoryId = 'work'
+    const { wrapper, router, store } = await mountWorkbench({ category: 'work' })
+    store.updateDraft({ title: '新建前的标题', content: '新建前的正文' })
+    invoke.mockClear()
+
+    await router.replace({ name: 'workbench', query: { category: 'work', create: '1' } })
+    await flushPromises()
+
+    expect(invoke.mock.calls.filter(([command]) => command === 'save_note' || command === 'create_note')).toEqual([
+      ['save_note', { id: 'existing', title: '新建前的标题', content: '新建前的正文' }],
+      ['create_note', { categoryId: 'work' }],
+    ])
+    expect(router.currentRoute.value.query).toEqual({ category: 'work' })
+    expect(store.selectedNote?.id).toBe('new-note')
+    wrapper.unmount()
+  })
+
+  it('创建笔记失败后，下一次新建路由请求可以重试', async () => {
+    const { wrapper, router, store } = await mountWorkbench()
+    const request = { name: 'workbench', query: { create: '1' } }
+    rejectCreate = true
+    await router.replace(request)
+    await flushPromises()
+
+    expect(router.currentRoute.value.query).toEqual({})
+    expect(store.selectedNote?.id).toBe('existing')
+
+    rejectCreate = false
+    await router.replace(request)
+    await flushPromises()
+
+    expect(store.selectedNote?.id).toBe('new-note')
+    wrapper.unmount()
+  })
+
+  it('新建路由已进入但草稿保存失败时，清除本次请求并允许重试', async () => {
+    const { wrapper, router, store } = await mountWorkbench()
+    const request = { name: 'workbench', query: { create: '1' } }
+    const flush = vi.spyOn(store, 'flush').mockResolvedValueOnce().mockRejectedValueOnce(new Error('save failed'))
+
+    await router.replace(request)
+    await flushPromises()
+
+    expect(flush).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.query).toEqual({})
+    expect(invoke.mock.calls.some(([command]) => command === 'create_note')).toBe(false)
+
+    await router.replace(request)
+    await flushPromises()
+
+    expect(store.selectedNote?.id).toBe('new-note')
     wrapper.unmount()
   })
 

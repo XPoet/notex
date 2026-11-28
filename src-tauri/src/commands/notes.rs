@@ -3,6 +3,8 @@ use tauri::{AppHandle, Manager};
 use crate::domain::notes::{
     NoteCommandError, NoteDetail, NoteListRequest, NotePage, NoteSaveResult, NoteSummary,
 };
+#[cfg(target_os = "macos")]
+use crate::services::dock_menu::DockMenu;
 use crate::services::notes::NotesService;
 
 #[tauri::command]
@@ -42,7 +44,13 @@ pub async fn save_note(
     title: String,
     content: String,
 ) -> Result<NoteSaveResult, NoteCommandError> {
-    run_blocking(app, move |service| service.save(&id, &title, &content)).await
+    let saved = run_blocking(app.clone(), move |service| {
+        service.save(&id, &title, &content)
+    })
+    .await?;
+    #[cfg(target_os = "macos")]
+    DockMenu::refresh(&app).await;
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -51,12 +59,20 @@ pub async fn set_note_pinned(
     id: String,
     pinned: bool,
 ) -> Result<NoteDetail, NoteCommandError> {
-    run_blocking(app, move |service| service.set_pinned(&id, pinned)).await
+    let note = run_blocking(app.clone(), move |service| service.set_pinned(&id, pinned)).await?;
+    #[cfg(target_os = "macos")]
+    DockMenu::refresh(&app).await;
+    Ok(note)
 }
 
 #[tauri::command]
 pub async fn cleanup_empty_note(app: AppHandle, id: String) -> Result<bool, NoteCommandError> {
-    run_blocking(app, move |service| service.cleanup_empty(&id)).await
+    let removed = run_blocking(app.clone(), move |service| service.cleanup_empty(&id)).await?;
+    #[cfg(target_os = "macos")]
+    if removed {
+        DockMenu::refresh(&app).await;
+    }
+    Ok(removed)
 }
 
 #[tauri::command]

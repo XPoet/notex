@@ -95,8 +95,11 @@ const autoSave = useAutoSave(async () => {
   await notesStore.flush()
 })
 const listSearch = useSearchQuery(async (query) => notesStore.refreshList(query))
-const removeNavigationGuard = router.beforeEach(async (_to, from) => {
+const removeNavigationGuard = router.beforeEach(async (to, from) => {
   if (from.name !== 'workbench') return true
+  const { create, ...query } = from.query
+  if (create === '1' && to.fullPath === router.resolve({ path: from.path, query, hash: from.hash }).fullPath)
+    return true
   if (isTrashingNote.value) return false
   try {
     await autoSave.flush()
@@ -214,6 +217,7 @@ watch(
         await autoSave.flush()
         if (version !== routeVersion) return
       } catch {
+        await clearCreateRequest(version)
         return
       }
     }
@@ -223,14 +227,20 @@ watch(
       await loadNotesForRoute(category, tags, typeof note === 'string' ? note : undefined)
       if (version !== routeVersion) return
     }
-    if (create === '1' && (await handleCreate())) {
-      const query = { ...route.query }
-      delete query.create
-      await router.replace({ name: 'workbench', query })
+    if (create === '1') {
+      await handleCreate()
+      await clearCreateRequest(version)
     }
   },
   { immediate: true },
 )
+
+async function clearCreateRequest(version: number): Promise<void> {
+  if (disposed || version !== routeVersion) return
+  const query = { ...route.query }
+  delete query.create
+  await router.replace({ name: 'workbench', query, hash: route.hash })
+}
 
 function updateNote(paneId: string, change: Pick<NoteDetail, 'title' | 'content'>): void {
   if (isTrashingNote.value) return
@@ -241,22 +251,19 @@ function updateNote(paneId: string, change: Pick<NoteDetail, 'title' | 'content'
   autoSave.schedule()
 }
 
-async function handleCreate(categoryId?: string): Promise<boolean> {
-  if (isTrashingNote.value) return false
+async function handleCreate(categoryId?: string): Promise<void> {
+  if (isTrashingNote.value) return
   const targetPaneId = activePaneId.value
   try {
     await autoSave.flush()
-    if (isTrashingNote.value || activePaneId.value !== targetPaneId) return false
+    if (isTrashingNote.value || activePaneId.value !== targetPaneId) return
     if (categoryId !== undefined) {
       await router.push({ name: 'workbench', query: { category: categoryId, create: '1' } })
-      return true
+      return
     }
     await notesStore.create(activeCategoryId.value)
     await categoriesStore.load()
-    return true
-  } catch {
-    return false
-  }
+  } catch {}
 }
 
 async function handleLoad(): Promise<void> {

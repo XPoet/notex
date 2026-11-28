@@ -1,8 +1,15 @@
 use tauri::{AppHandle, Manager, State};
 
 use crate::domain::bootstrap::{BootstrapCommandError, BootstrapSnapshot};
+#[cfg(target_os = "macos")]
+use crate::domain::settings::AppLanguage;
 use crate::services::bootstrap::BootstrapService;
+#[cfg(target_os = "macos")]
+use crate::services::dock_menu::DockMenu;
 use crate::services::shutdown::ShutdownState;
+#[cfg(target_os = "macos")]
+use crate::services::status_menu::StatusMenu;
+use crate::services::window;
 
 #[tauri::command]
 pub async fn bootstrap_app(app: AppHandle) -> Result<BootstrapSnapshot, BootstrapCommandError> {
@@ -18,22 +25,46 @@ pub async fn bootstrap_app(app: AppHandle) -> Result<BootstrapSnapshot, Bootstra
     .map_err(|_| BootstrapCommandError::bootstrap_failed())?
     .map_err(BootstrapCommandError::from)?;
 
+    #[cfg(target_os = "macos")]
+    DockMenu::refresh(&app).await;
+
     Ok(snapshot)
 }
 
 #[tauri::command]
 pub fn show_main_window(app: AppHandle) -> Result<(), BootstrapCommandError> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(BootstrapCommandError::bootstrap_failed)?;
-    window
-        .show()
-        .map_err(|_| BootstrapCommandError::bootstrap_failed())?;
-    window
-        .set_focus()
-        .map_err(|_| BootstrapCommandError::bootstrap_failed())?;
+    window::show_main_window(&app)
+}
 
-    Ok(())
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn hide_main_window(app: AppHandle) -> Result<(), BootstrapCommandError> {
+    window::hide_main_window(&app)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn take_new_note_request(status_menu: State<'_, StatusMenu>) -> bool {
+    status_menu.take_new_note_request()
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn take_open_note_request(dock_menu: State<'_, DockMenu>) -> Option<String> {
+    dock_menu.take_open_note_request()
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn set_status_menu_language(
+    status_menu: State<'_, StatusMenu>,
+    dock_menu: State<'_, DockMenu>,
+    language: AppLanguage,
+) -> Result<(), BootstrapCommandError> {
+    dock_menu.set_language(language);
+    status_menu
+        .set_language(language)
+        .map_err(|_| BootstrapCommandError::bootstrap_failed())
 }
 
 #[tauri::command]

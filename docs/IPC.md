@@ -45,11 +45,11 @@
 
 前端在启动解锁页、诊断页或工作区的首帧 UI 已绘制后，通过 TypeScript Window Service 调用。Command 只操作固定标签为 `main` 的应用窗口，显示并聚焦该窗口；不接收窗口标签、路径或其他前端参数。原生窗口创建时使用与启动面板一致的暖色背景，避免页面资源尚未加载时暴露系统白底。失败复用 `BootstrapError` 的安全错误码和提示。
 
-### 2.2 应用关闭与 `exit_application`
+### 2.2 窗口关闭与应用退出
 
-原生层拦截窗口 `CloseRequested` 和应用 `ExitRequested`，向固定 `main` 窗口发送无载荷事件 `notex-exit-requested`。Vue 应用根部通过 Window Service 注册监听，所有路由共用同一关闭流程，不依赖工作台是否挂载。
+原生层拦截窗口 `CloseRequested` 和应用 `ExitRequested`。macOS 的窗口关闭请求向 `main` 发送无载荷事件 `notex-hide-window-requested`。前端保存草稿后调用无参数的 `hide_main_window`，隐藏主窗口并保留当前编辑会话。程序坞重新打开事件与状态栏的“显示 NoteX”共用主窗口的恢复和聚焦逻辑。其他平台的窗口关闭请求、系统退出请求和状态栏的“退出 NoteX”均发送 `notex-exit-requested`。Vue 应用根部通过 Window Service 监听这些事件，所有路由共用保存流程。
 
-前端串行保存当前草稿，保存期间若有新的编辑则继续保存最新版本；保存失败时阻止关闭并展示重试提示。保存成功后调用 `exit_application`，无参数，成功返回空值，窗口操作失败复用 `BootstrapError`。重复关闭请求不会启动多份备份。
+前端串行保存当前草稿，保存期间若有新的编辑则继续保存最新版本；保存失败时展示重试提示。显式退出优先于隐藏请求，保存成功后调用 `exit_application`。两个命令均无参数，成功返回空值，窗口操作失败复用 `BootstrapError`。重复退出请求共用一份备份任务。
 
 Command 委托 Shutdown Service 隐藏主窗口；尚未解锁时直接退出，不读取笔记或创建备份。已解锁时等待后台阻塞任务：Backup Service 通过 Export Repository 在同一数据库事务中读取所有未删除笔记、分类层级和关联资源，生成应用数据目录内固定的 `backups/NoteX-latest.zip`。本功能不接受前端路径，也不受手动导出默认目录或当前筛选条件影响。
 
@@ -60,6 +60,13 @@ ZIP 内按分类层级保存 Markdown，未分类笔记放入“未分类”目�
 Security Service 在会话锁与数据库写锁内重新读取密码配置，验证内存中的备份密码仍匹配当前哈希，再委托 Backup Service 生成 ZIP；已配置密码但缺少有效会话密码时停止备份，不能回退为无密码压缩包。密码配置和退出备份共用锁，防止并发执行时产生不一致的密码。
 
 后台直接流式写入同目录 `NoteX-latest.zip.part`，完成 ZIP 尾部写入并同步文件后，将旧备份暂移到 `NoteX-latest.zip.rollback`，发布新的 `NoteX-latest.zip`，成功后清理回滚文件。正常结束只保留一份 ZIP；任务失败时回滚上一份完整 ZIP，清理本次中间文件，不弹出导出进度或错误提示，随后退出进程。后台任务结束前持续拦截重复退出，结束后才允许进程退出。启动未完成或数据库不可用时不得创建空库覆盖旧备份；强制结束、崩溃和断电不在关闭事件保证范围内。
+
+### 2.3 macOS 状态栏和程序坞菜单
+
+- “新建笔记”恢复主窗口，暂存请求并发送无载荷事件 `notex-new-note-requested`。前端工作区就绪后调用 `take_new_note_request`，无参数，返回并清除待处理标记。锁定时先显示解锁页，成功解锁后沿用工作台的新建笔记流程。
+- 程序坞“最近编辑”显示最多 10 条未删除笔记，按更新时间降序排列。Rust 在工作区初始化及相关写入后于阻塞线程刷新摘要，原生菜单打开时读取内存中的结果。锁定时隐藏该组标题。
+- 选择程序坞笔记会恢复主窗口，暂存笔记 ID 并发送无载荷事件 `notex-open-note-requested`。工作区就绪后调用无参数的 `take_open_note_request`，返回待打开的笔记 ID 或 `null`，并清除请求。打开沿用工作台笔记导航及草稿保存流程。
+- `set_status_menu_language` 接收 `{ language: 'zh-CN' | 'zh-TW' | 'en' }`，更新原生菜单文案，成功返回空值。锁定期间允许同步语言和隐藏主窗口。
 
 ## 3. 前端状态
 

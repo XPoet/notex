@@ -3,9 +3,11 @@ import { storeToRefs } from 'pinia'
 import AppBootstrap from './app/AppBootstrap.vue'
 import { useAppStore } from './stores/app'
 import { useApplicationClose } from './composables/useApplicationClose'
+import { useStatusMenu } from './composables/useStatusMenu'
 import { elementLocales, locale } from './i18n'
 
 useApplicationClose()
+useStatusMenu()
 
 const appStore = useAppStore()
 const { status } = storeToRefs(appStore)

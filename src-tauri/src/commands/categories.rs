@@ -3,6 +3,8 @@ use crate::domain::categories::{
 };
 use crate::domain::notes::NoteSummary;
 use crate::services::categories::CategoriesService;
+#[cfg(target_os = "macos")]
+use crate::services::dock_menu::DockMenu;
 use tauri::{AppHandle, Manager};
 #[tauri::command]
 pub async fn list_categories(app: AppHandle) -> Result<Vec<CategoryNode>, CategoryCommandError> {
@@ -52,7 +54,10 @@ pub async fn delete_category(
     id: String,
     mode: CategoryDeleteMode,
 ) -> Result<(), CategoryCommandError> {
-    run_blocking(app, move |service| service.delete(&id, mode)).await
+    run_blocking(app.clone(), move |service| service.delete(&id, mode)).await?;
+    #[cfg(target_os = "macos")]
+    DockMenu::refresh(&app).await;
+    Ok(())
 }
 #[tauri::command]
 pub async fn list_notes_by_category(
@@ -70,10 +75,13 @@ pub async fn set_note_category(
     note_id: String,
     category_id: Option<String>,
 ) -> Result<(), CategoryCommandError> {
-    run_blocking(app, move |service| {
+    run_blocking(app.clone(), move |service| {
         service.set_note_category(&note_id, category_id.as_deref())
     })
-    .await
+    .await?;
+    #[cfg(target_os = "macos")]
+    DockMenu::refresh(&app).await;
+    Ok(())
 }
 async fn run_blocking<T, F>(app: AppHandle, task: F) -> Result<T, CategoryCommandError>
 where

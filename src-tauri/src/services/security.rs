@@ -48,7 +48,12 @@ impl AccessState {
     pub fn authorize_command(&self, command: &str) -> Result<(), AccessError> {
         if matches!(
             command,
-            "get_access_status" | "unlock_app" | "show_main_window" | "exit_application"
+            "get_access_status"
+                | "unlock_app"
+                | "show_main_window"
+                | "hide_main_window"
+                | "set_status_menu_language"
+                | "exit_application"
         ) || self.is_unlocked()
         {
             Ok(())
@@ -358,6 +363,8 @@ mod tests {
             "export_notes",
             "open_data_directory",
             "configure_startup_password",
+            "take_new_note_request",
+            "take_open_note_request",
             "future_data_command",
         ] {
             assert!(matches!(
@@ -369,6 +376,8 @@ mod tests {
             "get_access_status",
             "unlock_app",
             "show_main_window",
+            "hide_main_window",
+            "set_status_menu_language",
             "exit_application",
         ] {
             state.authorize_command(command)?;
