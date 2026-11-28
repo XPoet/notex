@@ -222,7 +222,9 @@ mod tests {
         assert_eq!(descendant_after.path, "目标分类 / 待移动分类 / 子分类");
 
         let target_notes = categories.notes_by_category(Some(&target_root.id))?;
-        assert!(target_notes.iter().any(|summary| summary.id == note.id));
+        assert!(target_notes.iter().any(|summary| {
+            summary.id == note.id && summary.category_id.as_ref() == Some(&descendant.id)
+        }));
         assert_eq!(notes.get(&note.id)?.category_id, Some(descendant.id));
         Ok(())
     }

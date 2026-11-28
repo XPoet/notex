@@ -467,7 +467,6 @@ export const useNotesStore = defineStore('notes', () => {
   }
 
   async function moveToCategory(id: string, categoryId?: string): Promise<void> {
-    if (!notes.value.some((note) => note.id === id) && !sessions.value.has(id)) return
     const version = navigationVersion
     await flush()
     const index = notes.value.findIndex((note) => note.id === id)
@@ -483,6 +482,7 @@ export const useNotesStore = defineStore('notes', () => {
       index < 0 ||
       version !== navigationVersion ||
       !outsideCategory ||
+      notes.value.some((note) => note.id === id) ||
       selectedNote.value?.id !== id ||
       isDirty.value
     )

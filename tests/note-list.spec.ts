@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import NoteList from '@/features/notes/NoteList.vue'
 import NoteContextMenu from '@/features/notes/NoteContextMenu.vue'
+import { isMac } from '@/features/notes/noteActions'
 import type { NoteSummary } from '@/types/notes'
 
 function createNotes(count: number): NoteSummary[] {
@@ -37,18 +38,41 @@ describe('NoteList', () => {
     })
     const target = wrapper.findAll('.note-list-item')[1]
     await target?.trigger('contextmenu', { clientX: 300, clientY: 200 })
-    await vi.waitFor(() => expect(menuItems()).toHaveLength(4))
+    await vi.waitFor(() => expect(menuItems()).toHaveLength(6))
     const items = menuItems()
-    expect(items.map((item) => item.text())).toEqual(['向右拆分', '向下拆分', '收藏笔记', '删除笔记'])
+    expect(items.map((item) => item.get('span').text())).toEqual([
+      '向右拆分',
+      '向下拆分',
+      '添加标签',
+      '添加分类',
+      '收藏笔记',
+      '删除笔记',
+    ])
+    const modifier = isMac ? 'Meta' : 'Control'
+    expect(items.map((item) => item.attributes('aria-keyshortcuts'))).toEqual(
+      ['ArrowRight', 'ArrowDown', 'T', 'M', 'F', 'Backspace'].map((key) => `${modifier}+Shift+${key}`),
+    )
+    expect(items.map((item) => item.get('kbd').text())).toEqual(
+      isMac
+        ? ['⌘ ⇧ →', '⌘ ⇧ ↓', '⌘ ⇧ T', '⌘ ⇧ M', '⌘ ⇧ F', '⌘ ⇧ ⌫']
+        : [
+            'Ctrl + Shift + →',
+            'Ctrl + Shift + ↓',
+            'Ctrl + Shift + T',
+            'Ctrl + Shift + M',
+            'Ctrl + Shift + F',
+            'Ctrl + Shift + Backspace',
+          ],
+    )
     expect(items.every((item) => item.find('svg').exists())).toBe(true)
     expect(wrapper.emitted('select')).toBeUndefined()
     await items[0]?.trigger('pointerdown')
-    expect(menuItems()).toHaveLength(4)
+    expect(menuItems()).toHaveLength(6)
     await items[0]?.trigger('click')
     expect(wrapper.emitted('split')).toEqual([['note-1', 'right']])
     expect(new DOMWrapper(document.body).find('[role="menu"]').exists()).toBe(false)
     await target?.trigger('contextmenu', { clientX: 300, clientY: 200 })
-    await vi.waitFor(() => expect(menuItems()).toHaveLength(4))
+    await vi.waitFor(() => expect(menuItems()).toHaveLength(6))
     await menuItems()[1]?.trigger('click')
     expect(wrapper.emitted('split')?.[1]).toEqual(['note-1', 'down'])
     wrapper.unmount()
@@ -72,7 +96,7 @@ describe('NoteList', () => {
     target.element.focus()
     await target.trigger('keydown', { key: 'F10', shiftKey: true })
     const body = new DOMWrapper(document.body)
-    await vi.waitFor(() => expect(body.findAll('[role="menuitem"]')).toHaveLength(4))
+    await vi.waitFor(() => expect(body.findAll('[role="menuitem"]')).toHaveLength(6))
     const items = body.findAll('[role="menuitem"]')
     expect(body.get('[role="menu"]').attributes('aria-labelledby')).toBeTruthy()
     await vi.waitFor(() => expect(document.activeElement).toBe(items[0]?.element))
@@ -91,7 +115,7 @@ describe('NoteList', () => {
 
   it('点击外部和窗口失焦时关闭菜单', async () => {
     const wrapper = mount(NoteContextMenu, {
-      props: { x: 300, y: 200, isPinned: false },
+      props: { x: 300, y: 200, note: createNotes(1)[0] },
     })
     await vi.waitFor(() => expect(document.querySelector('[role="menuitem"]')).not.toBeNull())
     window.dispatchEvent(new Event('pointerdown', { bubbles: true }))
@@ -114,24 +138,68 @@ describe('NoteList', () => {
     })
     const target = wrapper.findAll('.note-list-item')[1]
     await target?.trigger('contextmenu', { clientX: 300, clientY: 200 })
-    await vi.waitFor(() => expect(menuItems()).toHaveLength(4))
-    await menuItems()[2]?.trigger('click')
+    await vi.waitFor(() => expect(menuItems()).toHaveLength(6))
+    await menuItems()[4]?.trigger('click')
     expect(wrapper.emitted('togglePin')).toEqual([['note-1']])
     expect(new DOMWrapper(document.body).find('[role="menu"]').exists()).toBe(false)
 
     await wrapper.setProps({ notes: notes.map((note) => ({ ...note, isPinned: note.id === 'note-1' })) })
     await target?.trigger('contextmenu', { clientX: 300, clientY: 200 })
-    await vi.waitFor(() => expect(menuItems()).toHaveLength(4))
-    expect(menuItems()[2]?.text()).toBe('取消收藏')
-    await menuItems()[2]?.trigger('click')
+    await vi.waitFor(() => expect(menuItems()).toHaveLength(6))
+    expect(menuItems()[4]?.get('span').text()).toBe('取消收藏')
+    await menuItems()[4]?.trigger('click')
     expect(wrapper.emitted('togglePin')).toEqual([['note-1'], ['note-1']])
 
     await target?.trigger('contextmenu', { clientX: 300, clientY: 200 })
-    await vi.waitFor(() => expect(menuItems()).toHaveLength(4))
-    await menuItems()[3]?.trigger('click')
+    await vi.waitFor(() => expect(menuItems()).toHaveLength(6))
+    await menuItems()[5]?.trigger('click')
     expect(wrapper.emitted('trash')).toEqual([['note-1']])
     expect(wrapper.emitted('select')).toBeUndefined()
     expect(new DOMWrapper(document.body).find('[role="menu"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('菜单快捷键作用于右键笔记，菜单关闭后作用于获得焦点的笔记条目', async () => {
+    const notes = createNotes(2)
+    const existing = { ...notes[1], id: 'note-1', tagNames: ['工作'], categoryId: 'projects' }
+    const wrapper = mount(NoteList, {
+      attachTo: document.body,
+      props: { notes: [notes[0], existing], loading: false, selectedId: 'note-0' },
+      global: {
+        stubs: {
+          ElInput: { template: '<input />' },
+          ElScrollbar: { template: '<div><slot /></div>' },
+        },
+      },
+    })
+    const target = wrapper.get<HTMLElement>('[data-note-id="note-1"]')
+    await target.trigger('contextmenu', { clientX: 300, clientY: 200 })
+    await vi.waitFor(() => expect(menuItems()).toHaveLength(6))
+    expect(menuItems()[2]?.get('span').text()).toBe('修改标签')
+    expect(menuItems()[3]?.get('span').text()).toBe('修改分类')
+    await menuItems()[0]?.trigger('keydown', { key: 't', metaKey: true, shiftKey: true })
+    expect(wrapper.emitted('editMetadata')).toEqual([[existing, 'tags']])
+    expect(menuItems()).toHaveLength(0)
+
+    target.element.focus()
+    await target.trigger('keydown', { key: 'M', ctrlKey: true, shiftKey: true })
+    await target.trigger('keydown', { key: 'ArrowRight', ctrlKey: true, shiftKey: true })
+    await target.trigger('keydown', { key: 'ArrowDown', ctrlKey: true, shiftKey: true })
+    await target.trigger('keydown', { key: 'F', ctrlKey: true, shiftKey: true })
+    await target.trigger('keydown', { key: 'Backspace', ctrlKey: true, shiftKey: true })
+    await target.trigger('keydown', { key: 'Backspace', ctrlKey: true, shiftKey: true, repeat: true })
+    await wrapper.get('input').trigger('keydown', { key: 'T', ctrlKey: true, shiftKey: true })
+    expect(wrapper.emitted('editMetadata')).toEqual([
+      [existing, 'tags'],
+      [existing, 'category'],
+    ])
+    expect(wrapper.emitted('split')).toEqual([
+      ['note-1', 'right'],
+      ['note-1', 'down'],
+    ])
+    expect(wrapper.emitted('togglePin')).toEqual([['note-1']])
+    expect(wrapper.emitted('trash')).toEqual([['note-1']])
+    expect(wrapper.emitted('select')).toBeUndefined()
     wrapper.unmount()
   })
 

@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { t, locale } from '@/i18n'
-import { Calendar, Clock, CopyDocument, Download, EditPen, Folder, MoreFilled, View } from '@element-plus/icons-vue'
+import { Calendar, Clock, CopyDocument, Download, EditPen, Folder, View } from '@element-plus/icons-vue'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import EditorStatusBar from './EditorStatusBar.vue'
 import MarkdownEditor from './MarkdownEditor.vue'
 import MissingAssetNotice from './MissingAssetNotice.vue'
-import NoteMetadata from './NoteMetadata.vue'
 import { copyText } from '@/services/clipboard'
 import type { CategoryNode } from '@/types/categories'
 import type { SaveStatus as SaveStatusType } from '@/stores/notes'
@@ -33,9 +32,6 @@ const emit = defineEmits<{
   update: [change: Pick<NoteDetail, 'title' | 'content'>]
   retry: []
   pasteError: [message: string]
-  updateCategory: [categoryId: string | undefined]
-  updateTags: [tagIds: string[]]
-  createTag: [name: string]
   export: []
 }>()
 
@@ -173,20 +169,6 @@ defineExpose({ focusEditor })
               :aria-label="t('导出笔记')"
               @click="emit('export')"
             />
-            <el-popover placement="bottom-end" :width="360" trigger="click">
-              <template #reference>
-                <el-button text circle :icon="MoreFilled" :title="t('分类与标签')" :aria-label="t('分类与标签')" />
-              </template>
-              <NoteMetadata
-                :categories="categories"
-                :category-id="note.categoryId"
-                :tags="tags"
-                :selected-tag-ids="selectedTagIds"
-                @create-tag="emit('createTag', $event)"
-                @update-category="emit('updateCategory', $event)"
-                @update-tags="emit('updateTags', $event)"
-              />
-            </el-popover>
           </div>
         </div>
       </header>

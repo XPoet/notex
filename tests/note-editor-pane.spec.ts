@@ -6,11 +6,10 @@ import type { NoteDetail } from '@/types/notes'
 import type { SavedAsset } from '@/types/assets'
 import type { TagSummary } from '@/types/tags'
 
-const { tagService, assetService, listNotePage } = vi.hoisted(() => ({
+const { tagService, assetService } = vi.hoisted(() => ({
   tagService: {
     listTags: vi.fn(),
     listNoteTags: vi.fn(),
-    createTag: vi.fn(),
     setNoteTags: vi.fn(),
   },
   assetService: {
@@ -24,7 +23,6 @@ const { tagService, assetService, listNotePage } = vi.hoisted(() => ({
     revealNoteAsset: vi.fn(),
     saveNoteAssetAs: vi.fn(),
   },
-  listNotePage: vi.fn(),
 }))
 vi.mock('@/services/tags', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/tags')>()),
@@ -34,15 +32,10 @@ vi.mock('@/services/assets', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/assets')>()),
   ...assetService,
 }))
-vi.mock('@/services/notes', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/services/notes')>()),
-  listNotePage,
-}))
 
 import NoteEditorPane from '@/features/editor/NoteEditorPane.vue'
 import NoteEditor from '@/features/editor/NoteEditor.vue'
 import { useTagsStore } from '@/stores/tags'
-import { useNotesStore } from '@/stores/notes'
 
 const oldTag: TagSummary = { id: 'old', name: '原标签', noteCount: 1 }
 const newTag: TagSummary = { id: 'new', name: '新标签', noteCount: 0 }
@@ -91,7 +84,6 @@ beforeEach(() => {
   ])
   tagService.listTags.mockImplementation(async () => [oldTag, newTag, otherTag])
   tagService.listNoteTags.mockImplementation(async (id: string) => [...(relations.get(id) ?? [])])
-  tagService.createTag.mockResolvedValue(newTag)
   tagService.setNoteTags.mockImplementation(async (id: string, ids: string[]) => {
     relations.set(
       id,
@@ -110,7 +102,6 @@ beforeEach(() => {
   assetService.openNoteAsset.mockResolvedValue(undefined)
   assetService.revealNoteAsset.mockResolvedValue(undefined)
   assetService.saveNoteAssetAs.mockResolvedValue(undefined)
-  listNotePage.mockResolvedValue({ items: [], total: 0, nextOffset: null })
 })
 
 afterEach(() => {
@@ -133,7 +124,6 @@ async function host(id = 'a', pinia: Pinia = createPinia()) {
     wrapper,
     editor: wrapper.getComponent(NoteEditor),
     tags: useTagsStore(pinia),
-    notes: useNotesStore(pinia),
   }
 }
 
@@ -151,25 +141,16 @@ describe('笔记分栏标签和资源归属', () => {
     expect(editor.props('selectedTagIds')).toEqual(['old', 'new'])
   })
 
-  it('新建标签时等待笔记关系并保留已有标签，迟到的重载不能撤销新关联', async () => {
-    const { editor } = await host()
-    const reload = deferred<TagSummary[]>()
-    const currentRelations = deferred<TagSummary[]>()
-    tagService.listNoteTags.mockReturnValueOnce(reload.promise).mockReturnValueOnce(currentRelations.promise)
-    editor.vm.$emit('createTag', '新标签')
+  it('已写入的标签在全局标签列表刷新失败时也同步到当前分栏', async () => {
+    const { editor, tags } = await host()
+    await tags.load()
+    tagService.listTags.mockRejectedValueOnce(new Error('列表读取失败'))
+    await tags.updateNoteTags('a', ['old', 'new'])
     await flushPromises()
 
-    expect(editor.props('selectedTagIds')).toEqual(['old'])
-    expect(tagService.setNoteTags).not.toHaveBeenCalled()
-    currentRelations.resolve([oldTag])
-    await flushPromises()
-
-    expect(tagService.createTag).toHaveBeenCalledWith('新标签')
     expect(tagService.setNoteTags).toHaveBeenCalledWith('a', ['old', 'new'])
     expect(editor.props('selectedTagIds')).toEqual(['old', 'new'])
-    reload.resolve([oldTag])
-    await flushPromises()
-    expect(editor.props('selectedTagIds')).toEqual(['old', 'new'])
+    expect(tags.error).toBeDefined()
   })
 
   it('同一笔记的旧关系请求迟到时，不覆盖用户刚保存的最新标签', async () => {
@@ -178,7 +159,7 @@ describe('笔记分栏标签和资源归属', () => {
     tagService.listNoteTags.mockReturnValueOnce(stale.promise)
     await tags.load()
     await flushPromises()
-    editor.vm.$emit('updateTags', ['new'])
+    await tags.updateNoteTags('a', ['new'])
     await flushPromises()
     expect(editor.props('selectedTagIds')).toEqual(['new'])
 
@@ -232,8 +213,9 @@ describe('笔记分栏标签和资源归属', () => {
     expect(assetService.openNoteAsset).toHaveBeenCalledWith('a', 'assets/a/file.pdf')
     expect(assetService.revealNoteAsset).toHaveBeenCalledWith('b', 'assets/b/file.pdf')
 
-    firstEditor.vm.$emit('updateTags', ['old', 'new'])
-    secondEditor.vm.$emit('updateTags', ['other'])
+    const tags = useTagsStore(pinia)
+    await tags.updateNoteTags('a', ['old', 'new'])
+    await tags.updateNoteTags('b', ['other'])
     await flushPromises()
     expect(tagService.setNoteTags).toHaveBeenCalledWith('a', ['old', 'new'])
     expect(tagService.setNoteTags).toHaveBeenCalledWith('b', ['other'])
@@ -244,15 +226,16 @@ describe('笔记分栏标签和资源归属', () => {
     expect(secondEditor.props('assets')?.map((item) => item.relativePath)).toEqual(['assets/b/file.pdf'])
   })
 
-  it('标签更新等待保存时切换该栏笔记，更新仍归原笔记且不覆盖新笔记标签', async () => {
-    const { wrapper, editor, notes } = await host()
+  it('更新标签期间切换该栏笔记，迟到的更新不覆盖新笔记标签', async () => {
+    const { wrapper, editor, tags } = await host()
     const saving = deferred<void>()
-    vi.spyOn(notes, 'flush').mockReturnValueOnce(saving.promise)
-    editor.vm.$emit('updateTags', ['old', 'new'])
+    tagService.setNoteTags.mockReturnValueOnce(saving.promise)
+    const updating = tags.updateNoteTags('a', ['old', 'new'])
     await wrapper.setProps({ note: note('b') })
     await flushPromises()
     expect(editor.props('selectedTagIds')).toEqual(['other'])
     saving.resolve()
+    await updating
     await flushPromises()
 
     expect(tagService.setNoteTags).toHaveBeenCalledWith('a', ['old', 'new'])

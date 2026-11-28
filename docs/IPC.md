@@ -98,15 +98,16 @@ Security Service 在会话锁与数据库写锁内重新读取密码配置，验
 
 无参数。读取本地 `note_sort` 设置后返回未删除笔记的 `NoteSummary[]`；`is_pinned DESC` 始终优先，再按设置映射的 `updated_at DESC`、`created_at DESC` 或 `title COLLATE NOCASE ASC`、`id DESC` 排序。前端不得传入排序字段或 SQL。
 
-| 字段             | 类型     | 说明                                               |
-| ---------------- | -------- | -------------------------------------------------- |
-| `id`             | string   | 笔记 UUID                                          |
-| `title`          | string   | 原始标题；空标题由前端展示层回退                   |
-| `contentPreview` | string   | 正文归一化后的前 160 个字符，不含 HTML             |
-| `tagNames`       | string[] | 笔记当前关联的标签名，按名称排序；未关联时为空数组 |
-| `isPinned`       | boolean  | 是否置顶；用于列表项展示置顶标识                   |
-| `createdAt`      | string   | UTC RFC 3339                                       |
-| `updatedAt`      | string   | UTC RFC 3339                                       |
+| 字段             | 类型           | 说明                                               |
+| ---------------- | -------------- | -------------------------------------------------- |
+| `id`             | string         | 笔记 UUID                                          |
+| `title`          | string         | 原始标题；空标题由前端展示层回退                   |
+| `contentPreview` | string         | 正文归一化后的前 160 个字符，不含 HTML             |
+| `tagNames`       | string[]       | 笔记当前关联的标签名，按名称排序；未关联时为空数组 |
+| `categoryId`     | string，可省略 | 笔记所属分类的 ID，未分类时省略                    |
+| `isPinned`       | boolean        | 是否置顶；用于列表项展示置顶标识                   |
+| `createdAt`      | string         | UTC RFC 3339                                       |
+| `updatedAt`      | string         | UTC RFC 3339                                       |
 
 ### `list_note_page`
 

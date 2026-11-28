@@ -74,7 +74,6 @@ describe('笔记编辑器布局', () => {
       global: {
         stubs: {
           ElButton: { template: '<button><slot /></button>' },
-          ElPopover: { template: '<div><slot name="reference" /><slot /></div>' },
         },
       },
     })
@@ -82,7 +81,11 @@ describe('笔记编辑器布局', () => {
     const toolbar = wrapper.get('.note-editor-heading .note-editor-toolbar')
     expect(toolbar.get('.note-editor-location').text()).toBe('未分类')
     expect(toolbar.findAll('time')).toHaveLength(2)
-    expect(toolbar.get('button[aria-label="分类与标签"]').exists()).toBe(true)
+    expect(toolbar.findAll('.note-editor-actions button').map((button) => button.attributes('aria-label'))).toEqual([
+      '切换到 Markdown 阅读模式',
+      '复制笔记内容',
+      '导出笔记',
+    ])
     await toolbar.get('button[aria-label="导出笔记"]').trigger('click')
     expect(wrapper.emitted('export')).toHaveLength(1)
     expect(toolbar.find('button[aria-label="置顶笔记"]').exists()).toBe(false)
@@ -118,12 +121,6 @@ describe('笔记编辑器布局', () => {
     expect(noteEditorSource).not.toContain('note-editor-header')
     expect(noteEditorSource).toContain(':save-status="saveStatus"')
     expect(noteEditorSource).toContain(':save-error="saveError"')
-  })
-
-  it('将分类和标签收纳到删除按钮后的更多操作中', () => {
-    expect(noteEditorSource).toContain(':icon="MoreFilled"')
-    expect(noteEditorSource).toContain('<el-popover placement="bottom-end" :width="360" trigger="click">')
-    expect(noteEditorSource).toContain(':category-id="note.categoryId"')
   })
 
   it('仅由 CodeMirror 内部滚动节点承载长内容滚动', () => {

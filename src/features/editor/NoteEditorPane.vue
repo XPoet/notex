@@ -1,14 +1,11 @@
 <script setup lang="ts">
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { Close } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
 import { t, localizeMessage } from '@/i18n'
 import { useNoteAttachments } from '@/composables/useNoteAttachments'
 import { assetMarkdown } from './assetReferences'
 import NoteEditor from './NoteEditor.vue'
 import { getNoteAssetHealth, savePastedImage, toAssetError } from '@/services/assets'
-import { createTag, listNoteTags, setNoteTags, toTagError } from '@/services/tags'
-import { useNotesStore } from '@/stores/notes'
 import { useTagsStore } from '@/stores/tags'
 import type { SaveStatus } from '@/stores/notes'
 import type { NoteDetail } from '@/types/notes'
@@ -26,12 +23,10 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   update: [change: Pick<NoteDetail, 'title' | 'content'>]
-  updateCategory: [categoryId: string | undefined]
   export: []
   retry: []
   close: []
 }>()
-const notesStore = useNotesStore()
 const tagsStore = useTagsStore()
 const noteEditor = useTemplateRef<{ focusEditor: () => void }>('noteEditor')
 const missingAssetCount = shallowRef(0)
@@ -70,13 +65,22 @@ watch(
     }
     if (id === undefined) return
     try {
-      const tags = await listNoteTags(id)
+      const tags = await tagsStore.listNoteTags(id)
       if (noteId.value === id && version === tagLoadVersion) selectedTagIds.value = tags.map((tag) => tag.id)
     } catch {
       if (noteId.value === id && version === tagLoadVersion && previous?.[0] !== id) selectedTagIds.value = []
     }
   },
   { immediate: true },
+)
+watch(
+  () => tagsStore.noteTagChange,
+  (change) => {
+    if (change === undefined || change.noteId !== noteId.value) return
+    tagLoadVersion += 1
+    selectedTagIds.value = change.tagIds
+  },
+  { flush: 'sync' },
 )
 
 async function saveImage(bytes: Uint8Array): Promise<string> {
@@ -91,36 +95,6 @@ async function saveImage(bytes: Uint8Array): Promise<string> {
     const assetError = toAssetError(failure)
     if (noteId.value === id) imageError.value = assetError.message
     throw new Error(assetError.message)
-  }
-}
-
-async function handleUpdateTags(tagIds: string[]): Promise<void> {
-  const id = noteId.value
-  if (id === undefined) return
-  try {
-    await notesStore.flush()
-    await setNoteTags(id, tagIds)
-    tagLoadVersion += 1
-    if (noteId.value === id) selectedTagIds.value = tagIds
-    await tagsStore.load()
-    await notesStore.refreshList()
-  } catch (failure: unknown) {
-    ElMessage.error(localizeMessage(notesStore.error?.message ?? toTagError(failure).message))
-  }
-}
-
-async function handleCreateTag(name: string): Promise<void> {
-  const id = noteId.value
-  if (id === undefined) return
-  try {
-    const tag = await createTag(name)
-    await tagsStore.load()
-    const currentTags = await listNoteTags(id)
-    if (noteId.value === id && !currentTags.some((item) => item.id === tag.id)) {
-      await handleUpdateTags([...currentTags.map((item) => item.id), tag.id])
-    }
-  } catch (failure: unknown) {
-    ElMessage.error(localizeMessage(toTagError(failure).message))
   }
 }
 
@@ -164,9 +138,6 @@ defineExpose({ focusEditor: () => noteEditor.value?.focusEditor() })
       :selected-tag-ids="selectedTagIds"
       :search-query="searchQuery"
       @update="emit('update', $event)"
-      @update-category="emit('updateCategory', $event)"
-      @update-tags="handleUpdateTags"
-      @create-tag="handleCreateTag"
       @export="emit('export')"
       @retry="emit('retry')"
       @paste-error="imageError = $event"

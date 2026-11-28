@@ -5,6 +5,7 @@ export interface NoteSummary {
   title: string
   contentPreview: string
   tagNames: string[]
+  categoryId?: string
   isPinned: boolean
   createdAt: string
   updatedAt: string

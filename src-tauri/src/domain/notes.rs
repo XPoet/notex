@@ -18,6 +18,8 @@ pub struct NoteSummary {
     pub title: String,
     pub content_preview: String,
     pub tag_names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_id: Option<String>,
     pub is_pinned: bool,
     pub created_at: String,
     pub updated_at: String,

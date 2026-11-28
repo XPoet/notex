@@ -11,7 +11,7 @@ const SUMMARY_COLUMNS: &str = "notes.id, notes.title, notes.content_preview,
   COALESCE((SELECT group_concat(name, char(31)) FROM (
     SELECT tags.name FROM note_tags JOIN tags ON tags.id = note_tags.tag_id
     WHERE note_tags.note_id = notes.id ORDER BY tags.name COLLATE NOCASE ASC
-  )), ''), notes.is_pinned, notes.created_at, notes.updated_at";
+  )), ''), notes.category_id, notes.is_pinned, notes.created_at, notes.updated_at";
 
 pub struct NotesRepository;
 
@@ -290,9 +290,10 @@ fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteSummary> {
         title: row.get(1)?,
         content_preview: row.get(2)?,
         tag_names: tag_names_from_row(row.get(3)?),
-        is_pinned: row.get(4)?,
-        created_at: row.get(5)?,
-        updated_at: row.get(6)?,
+        category_id: row.get(4)?,
+        is_pinned: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
     })
 }
 
