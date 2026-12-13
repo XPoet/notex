@@ -156,6 +156,34 @@ describe('笔记附件', () => {
     wrapper.unmount()
   })
 
+  it('将安装包页面的样式 nonce 传给 CodeMirror 的选区样式', () => {
+    const style = document.createElement('style')
+    style.nonce = 'test-style-nonce'
+    document.head.append(style)
+    const wrapper = editor('正文')
+    try {
+      const view = EditorView.findFromDOM(wrapper.get('.cm-editor').element)
+      expect(view?.state.facet(EditorView.cspNonce)).toBe(style.nonce)
+    } finally {
+      wrapper.unmount()
+      style.remove()
+    }
+  })
+
+  it('正文复制事件与右键复制使用同一剪贴板服务，保留多行缩进和选区', () => {
+    const wrapper = editor('前文\n甲\n  乙\n后文')
+    const view = EditorView.findFromDOM(wrapper.get('.cm-editor').element)
+    if (view === null) throw new Error('正文编辑器尚未挂载')
+    view.dispatch({ selection: { anchor: 8, head: 3 } })
+    const event = new Event('copy', { bubbles: true, cancelable: true })
+    view.contentDOM.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('甲\n  乙')
+    expect(view.state.selection.main).toMatchObject({ anchor: 8, head: 3 })
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('在选区外右键时保留选区，菜单获得焦点后仍绘制选区', async () => {
     const wrapper = editor('甲乙丙丁')
     const content = wrapper.get('.cm-content').element

@@ -227,7 +227,7 @@ function handleContextKey(event: KeyboardEvent): void {
 }
 
 async function copySelection(cut = false): Promise<void> {
-  closeContextMenu(true)
+  if (contextMenu.value !== undefined) closeContextMenu(true)
   const view = editorView.value
   if (view === undefined || view.state.selection.main.empty) return
   const { doc, selection } = view.state
@@ -349,11 +349,19 @@ onMounted(() => {
     state: EditorState.create({
       doc: props.modelValue,
       extensions: [
+        // Tauri 打包后会为页面样式注入 nonce，动态生成的选区和光标样式也需要它。
+        EditorView.cspNonce.of(document.head.querySelector<HTMLStyleElement>('style[nonce]')?.nonce ?? ''),
         EditorView.lineWrapping,
         drawSelection({ drawRangeCursor: false }),
         searchHighlightCompartment.of(searchHighlights(props.searchQuery ?? '')),
         previewField,
         EditorView.domEventHandlers({
+          copy: (event, view) => {
+            if (view.state.selection.main.empty) return false
+            event.preventDefault()
+            void copySelection()
+            return true
+          },
           paste: handlePaste,
           drop: handleDrop,
           dragover: (event) => {
